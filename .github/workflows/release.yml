@@ -329,8 +329,9 @@ jobs:
         run: |
           TARGET_TAG="${{ needs.check-version.outputs.version }}"
           
-          # Find previous tag matching strictly "vX.Y.Z" format (e.g. v1.0.0), ignoring suffixes like v1.0.0-test
-          PREV_TAG=$(git tag -l --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -v "^${TARGET_TAG}$" | head -n 1)
+          # Find previous tag matching strictly "vX.Y.Z" format (e.g. v1.0.0), ignoring suffixes like v1.0.0-test.
+          # The "|| true" keeps "set -e -o pipefail" alive when no tag matches (first release).
+          PREV_TAG=$(git tag -l --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -v "^${TARGET_TAG}$" | head -n 1 || true)
           
           if [ -n "$PREV_TAG" ]; then
             echo "Fetching commits between $PREV_TAG and HEAD"
