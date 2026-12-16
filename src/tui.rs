@@ -1384,7 +1384,9 @@ fn sniff_candidates(candidates: &[PathBuf]) -> Vec<FileEntry> {
 /// per entry: a naive `sort_by_key` would re-lowercase every name on each of
 /// its O(n log n) comparisons.
 fn sort_entries(entries: &mut [FileEntry]) {
-    entries.sort_by_cached_key(|entry| (!entry.is_dir, entry.name.to_lowercase()));
+    // The `..` entry always stays first, ahead of directories whose names
+    // sort before dots (phase-two merges re-sort the whole list).
+    entries.sort_by_cached_key(|entry| (!entry.is_parent, !entry.is_dir, entry.name.to_lowercase()));
 }
 
 fn has_image_extension(name: &str) -> bool {
@@ -1587,5 +1589,16 @@ mod tests {
         app.search_jump("b", Focus::Files);
         assert_eq!(app.file_cursor, 0);
         assert!(app.status.as_deref().is_some_and(|status| status.contains("Unsaved changes")));
+    }
+
+    /// Merging phase-two results re-sorts the list; the `..` entry must stay
+    /// on top even next to a directory whose name sorts before dots.
+    #[test]
+    fn sort_entries_keeps_parent_first_after_merge() {
+        let mut entries = vec![FileEntry { name: "b.png".to_string(), path: PathBuf::from("b.png"), is_dir: false, is_parent: false }, FileEntry { name: "..".to_string(), path: PathBuf::from(".."), is_dir: true, is_parent: true }, FileEntry { name: "!first".to_string(), path: PathBuf::from("!first"), is_dir: true, is_parent: false }];
+        sort_entries(&mut entries);
+        assert_eq!(entries[0].name, "..");
+        assert_eq!(entries[1].name, "!first");
+        assert_eq!(entries[2].name, "b.png");
     }
 }
