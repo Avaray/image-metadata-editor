@@ -114,7 +114,9 @@ pub fn expect_urational_list(name: &str, value: &Value, count: Option<u32>) -> R
     let mut out = Vec::new();
     for item in as_list(name, "a \"numerator/denominator\" string", value, count)? {
         let (n, d) = parse_rational(name, item, false)?;
-        out.push(uR64 { nominator: n as u32, denominator: d as u32 });
+        let nominator = u32::try_from(n).map_err(|_| Error::runtime(format!("exif tag '{name}': rational numerator {n} is out of range")))?;
+        let denominator = u32::try_from(d).map_err(|_| Error::runtime(format!("exif tag '{name}': rational denominator {d} is out of range")))?;
+        out.push(uR64 { nominator, denominator });
     }
     Ok(out)
 }

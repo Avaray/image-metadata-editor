@@ -171,7 +171,21 @@ fn set_pngtext_writes_itxt_chunks() {
 
 #[test]
 fn set_rejects_wrong_value_types() {
-    for payload in [r#"{"exif": {"Orientation": "not-a-number"}}"#, r#"{"exif": {"Orientation": 70000}}"#, r#"{"exif": {"ExposureTime": "soon"}}"#, r#"{"exif": {"ExposureTime": "1/0"}}"#, r#"{"exif": {"GPSLatitude": ["1/1", "2/1"]}}"#, r#"{"exif": {"Make": 42}}"#, r#"{"exif": {"Make": "Zażółć"}}"#, r#"{"exif": {"GPSLatitudeRef": "North"}}"#, r#"{"custom": 5}"#, r#"{"bogus": {}}"#, r#"[1, 2]"#] {
+    for payload in [
+        r#"{"exif": {"Orientation": "not-a-number"}}"#,
+        r#"{"exif": {"Orientation": 70000}}"#,
+        r#"{"exif": {"ExposureTime": "soon"}}"#,
+        r#"{"exif": {"ExposureTime": "1/0"}}"#,
+        r#"{"exif": {"ExposureTime": "5000000000/1"}}"#,
+        r#"{"exif": {"ExposureTime": "1/5000000000"}}"#,
+        r#"{"exif": {"GPSLatitude": ["1/1", "2/1"]}}"#,
+        r#"{"exif": {"Make": 42}}"#,
+        r#"{"exif": {"Make": "Zażółć"}}"#,
+        r#"{"exif": {"GPSLatitudeRef": "North"}}"#,
+        r#"{"custom": 5}"#,
+        r#"{"bogus": {}}"#,
+        r#"[1, 2]"#,
+    ] {
         let (_dir, path) = work_copy("photo.jpg");
         let before = std::fs::read(&path).unwrap();
         run_ime().arg(&path).arg("--set").arg(payload).assert().failure().code(1).stdout(predicate::str::is_empty());
