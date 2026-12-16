@@ -814,7 +814,11 @@ impl App {
             }
             (KeyCode::Char('e'), KeyModifiers::NONE) => self.open_subtree_editor(),
             (KeyCode::Char('n'), KeyModifiers::NONE) => {
-                if let Some(tree) = self.tree.as_ref() {
+                // At the root there is no section to add to: a new key there
+                // could only fail as an unknown --set section, so no prompt.
+                if let Some(tree) = self.tree.as_ref()
+                    && !tree.drill().is_empty()
+                {
                     let array = matches!(tree.current_node(), Value::Array(_));
                     self.overlay = Some(if array { Overlay::NewValue { input: Input::default(), key: None, error: None } } else { Overlay::NewKey { input: Input::default(), error: None } });
                 }
@@ -1610,5 +1614,22 @@ mod tests {
         assert_eq!(entries[0].name, "..");
         assert_eq!(entries[1].name, "!first");
         assert_eq!(entries[2].name, "b.png");
+    }
+
+    /// Pressing `n` at the metadata root must not open a prompt whose key
+    /// could never be saved (it would land outside the exif/custom sections).
+    #[test]
+    fn new_key_prompt_requires_a_drilled_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(dir.path().to_path_buf(), None, false, false, false);
+        app.pending_dir = None;
+        app.tree = Some(crate::tui_tree::MetaTree::new(serde_json::json!({"exif": {"GPS": {"a": 1}}})));
+        app.focus = Focus::Meta;
+        app.meta_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+        assert!(app.overlay.is_none());
+
+        app.tree.as_mut().unwrap().drill_into_selected();
+        app.meta_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+        assert!(matches!(app.overlay, Some(Overlay::NewKey { .. })));
     }
 }
