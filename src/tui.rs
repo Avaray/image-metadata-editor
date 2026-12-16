@@ -497,21 +497,21 @@ impl App {
     fn navigate_to(&mut self, dir: PathBuf, mut select: Option<String>) {
         let dir = normalize_drive(dir);
         let mut keep_jump_back = false;
-        if let Some(target) = &self.jump_back_file {
-            if dir.as_os_str().is_empty() || target.starts_with(&dir) {
-                keep_jump_back = true;
-                if select.is_none() && target != &dir {
-                    if dir.as_os_str().is_empty() {
-                        if let Some(c) = target.components().next() {
-                            let mut s = c.as_os_str().to_string_lossy().into_owned();
-                            if !s.ends_with('\\') && cfg!(windows) {
-                                s.push('\\');
-                            }
-                            select = Some(s);
+        if let Some(target) = &self.jump_back_file
+            && (dir.as_os_str().is_empty() || target.starts_with(&dir))
+        {
+            keep_jump_back = true;
+            if select.is_none() && target != &dir {
+                if dir.as_os_str().is_empty() {
+                    if let Some(c) = target.components().next() {
+                        let mut s = c.as_os_str().to_string_lossy().into_owned();
+                        if !s.ends_with('\\') && cfg!(windows) {
+                            s.push('\\');
                         }
-                    } else if let Ok(suffix) = target.strip_prefix(&dir) {
-                        select = suffix.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned());
+                        select = Some(s);
                     }
+                } else if let Ok(suffix) = target.strip_prefix(&dir) {
+                    select = suffix.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned());
                 }
             }
         }
@@ -734,14 +734,14 @@ impl App {
                 if let Some(tree) = self.tree.as_mut() {
                     tree.drill_into_selected();
                     let mut keep = false;
-                    if let Some(target) = &self.jump_back_meta {
-                        if target.starts_with(tree.drill()) {
-                            keep = true;
-                            if let Some(next_segment) = target.get(tree.drill().len()) {
-                                if let Some(idx) = tree.rows(false).iter().position(|r| &r.segment == next_segment) {
-                                    tree.set_cursor(idx);
-                                }
-                            }
+                    if let Some(target) = &self.jump_back_meta
+                        && target.starts_with(tree.drill())
+                    {
+                        keep = true;
+                        if let Some(next_segment) = target.get(tree.drill().len())
+                            && let Some(idx) = tree.rows(false).iter().position(|r| &r.segment == next_segment)
+                        {
+                            tree.set_cursor(idx);
                         }
                     }
                     if !keep {
@@ -759,10 +759,10 @@ impl App {
                 } else if let Some(tree) = self.tree.as_mut() {
                     tree.drill_up();
                     let mut keep = false;
-                    if let Some(target) = &self.jump_back_meta {
-                        if target.starts_with(tree.drill()) {
-                            keep = true;
-                        }
+                    if let Some(target) = &self.jump_back_meta
+                        && target.starts_with(tree.drill())
+                    {
+                        keep = true;
                     }
                     if !keep {
                         self.jump_back_meta = None;
@@ -770,20 +770,20 @@ impl App {
                 }
             }
             (KeyCode::Left, KeyModifiers::CONTROL) => {
-                if let Some(tree) = self.tree.as_mut() {
-                    if !tree.drill().is_empty() {
-                        if self.jump_back_meta.as_ref().is_none_or(|t| !t.starts_with(tree.drill())) {
-                            self.jump_back_meta = Some(tree.drill().to_vec());
-                        }
-                        while tree.drill_up() {}
+                if let Some(tree) = self.tree.as_mut()
+                    && !tree.drill().is_empty()
+                {
+                    if self.jump_back_meta.as_ref().is_none_or(|t| !t.starts_with(tree.drill())) {
+                        self.jump_back_meta = Some(tree.drill().to_vec());
                     }
+                    while tree.drill_up() {}
                 }
             }
             (KeyCode::Right, KeyModifiers::CONTROL) => {
-                if let Some(target) = self.jump_back_meta.take() {
-                    if let Some(tree) = self.tree.as_mut() {
-                        tree.jump_to(&target);
-                    }
+                if let Some(target) = self.jump_back_meta.take()
+                    && let Some(tree) = self.tree.as_mut()
+                {
+                    tree.jump_to(&target);
                 }
             }
             (KeyCode::Enter, KeyModifiers::NONE) => {
@@ -793,14 +793,14 @@ impl App {
                         if let Some(tree) = self.tree.as_mut() {
                             tree.drill_into_selected();
                             let mut keep = false;
-                            if let Some(target) = &self.jump_back_meta {
-                                if target.starts_with(tree.drill()) {
-                                    keep = true;
-                                    if let Some(next_segment) = target.get(tree.drill().len()) {
-                                        if let Some(idx) = tree.rows(false).iter().position(|r| &r.segment == next_segment) {
-                                            tree.set_cursor(idx);
-                                        }
-                                    }
+                            if let Some(target) = &self.jump_back_meta
+                                && target.starts_with(tree.drill())
+                            {
+                                keep = true;
+                                if let Some(next_segment) = target.get(tree.drill().len())
+                                    && let Some(idx) = tree.rows(false).iter().position(|r| &r.segment == next_segment)
+                                {
+                                    tree.set_cursor(idx);
                                 }
                             }
                             if !keep {

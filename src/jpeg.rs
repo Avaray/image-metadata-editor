@@ -82,9 +82,13 @@ pub fn drop_pre_exif_app1(bytes: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>, Er
     Ok(split_pre_exif_app1(bytes)?.0)
 }
 
+/// Result of [`split_pre_exif_app1`]: the filtered bytes plus the dropped
+/// segments' raw bytes, in order.
+pub type PreExifSplit<'a> = (std::borrow::Cow<'a, [u8]>, Vec<Vec<u8>>);
+
 /// Like [`drop_pre_exif_app1`], but also returns the dropped segments'
 /// raw bytes in order, so a rewrite can splice them back in afterwards.
-pub fn split_pre_exif_app1(bytes: &[u8]) -> Result<(std::borrow::Cow<'_, [u8]>, Vec<Vec<u8>>), Error> {
+pub fn split_pre_exif_app1(bytes: &[u8]) -> Result<PreExifSplit<'_>, Error> {
     check_signature(bytes)?;
     let mut out: Option<Vec<u8>> = None;
     let mut dropped: Vec<Vec<u8>> = Vec::new();
