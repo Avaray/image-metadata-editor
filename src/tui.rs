@@ -311,6 +311,11 @@ impl App {
                     }
                     Err(message) => {
                         self.tree = None;
+                        // Clear the previous file's preview state: keeping its
+                        // path/bytes would let save/wipe act on the wrong file.
+                        self.preview_path = None;
+                        self.preview_bytes = None;
+                        self.preview_modified = false;
                         self.preview_error = Some(message);
                     }
                 }
@@ -1516,5 +1521,51 @@ mod tests {
         assert!(entries.iter().any(|entry| entry.name == "linkdir" && entry.is_dir));
         assert!(entries.iter().any(|entry| entry.name == "link.png" && !entry.is_dir));
         assert!(candidates.is_empty());
+    }
+
+    /// A failed preview load must not keep the previous file's path/bytes:
+    /// save and wipe act on `preview_path`/`preview_bytes`, so stale state
+    /// would silently target the wrong file.
+    #[test]
+    fn failed_preview_load_clears_stale_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let bad = dir.path().join("bad.png");
+        let mut app = App::new(dir.path().to_path_buf(), None, false, false, false);
+        app.pending_dir = None;
+        app.entries = vec![FileEntry { name: "bad.png".to_string(), path: bad.clone(), is_dir: false, is_parent: false }];
+        app.file_cursor = 0;
+        app.preview_path = Some(dir.path().join("old.png"));
+        app.preview_bytes = Some(vec![1, 2, 3]);
+        app.preview_modified = true;
+        app.preview_loading = Some((bad.clone(), Instant::now()));
+        app.meta_tx.send(MetaResp { path: bad, stored: Err("cannot read file: boom".to_string()) }).unwrap();
+        app.pump_workers();
+        assert!(app.preview_path.is_none());
+        assert!(app.preview_bytes.is_none());
+        assert!(!app.preview_modified);
+        assert!(app.preview_loading.is_none());
+        assert_eq!(app.preview_error.as_deref(), Some("cannot read file: boom"));
+    }
+
+    /// The metadata panel must show a preview error even when no file is
+    /// loaded, instead of the "Open an image" placeholder.
+    #[test]
+    fn meta_panel_shows_preview_error_without_loaded_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(dir.path().to_path_buf(), None, false, false, false);
+        app.pending_dir = None;
+        app.preview_error = Some("boom corrupt".to_string());
+
+        let backend = ratatui::backend::TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| crate::tui_ui::render(&mut app, frame)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let mut text = String::new();
+        for y in 0..24 {
+            for x in 0..80 {
+                text.push_str(buffer[(x, y)].symbol());
+            }
+        }
+        assert!(text.contains("boom"), "preview error not rendered:\n{text}");
     }
 }

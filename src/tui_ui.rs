@@ -174,10 +174,6 @@ fn render_meta(app: &mut App, frame: &mut Frame, area: Rect) {
         return;
     }
 
-    if app.preview_path.is_none() && app.preview_loading.is_none() && app.preview_pending.is_none() {
-        frame.render_widget(Paragraph::new("Open an image to load metadata.").style(Style::default().fg(Color::DarkGray)), inner);
-        return;
-    }
     if app.preview_pending.is_some() || app.preview_loading.is_some() {
         let phase = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() / 300 % 3;
         let dim = Style::default().fg(Color::DarkGray);
@@ -188,6 +184,10 @@ fn render_meta(app: &mut App, frame: &mut Frame, area: Rect) {
     }
     if let Some(error) = &app.preview_error {
         frame.render_widget(Paragraph::new(error.clone()).style(Style::default().fg(Color::Red)), inner);
+        return;
+    }
+    if app.preview_path.is_none() {
+        frame.render_widget(Paragraph::new("Open an image to load metadata.").style(Style::default().fg(Color::DarkGray)), inner);
         return;
     }
     let Some(tree) = &app.tree else {
