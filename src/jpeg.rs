@@ -73,6 +73,53 @@ pub fn scan_range(bytes: &[u8]) -> Result<(usize, usize), Error> {
     Err(Error::runtime("corrupt JPEG file: missing EOI"))
 }
 
+/// Copy the file dropping every `APP1` segment that is not EXIF (its payload
+/// does not start with `Exif\0\0` — XMP packets are the common case) when it
+/// appears before the EXIF segment. Parsers handed the raw file can mistake
+/// such a segment for the EXIF segment and fail outright. Scanning stops at
+/// the EXIF segment; everything from there on is copied verbatim.
+pub fn drop_pre_exif_app1(bytes: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>, Error> {
+    check_signature(bytes)?;
+    let mut out: Option<Vec<u8>> = None;
+    let mut pos = 2;
+    loop {
+        let (code, marker_start, header_end) = read_marker(bytes, pos)?;
+        if code == 0xDA {
+            return Ok(match out {
+                Some(mut out) => {
+                    out.extend_from_slice(&bytes[marker_start..]);
+                    std::borrow::Cow::Owned(out)
+                }
+                None => std::borrow::Cow::Borrowed(bytes),
+            });
+        }
+        if code == 0xD9 {
+            return Ok(match out {
+                Some(mut out) => {
+                    out.extend_from_slice(&bytes[marker_start..header_end]);
+                    std::borrow::Cow::Owned(out)
+                }
+                None => std::borrow::Cow::Borrowed(bytes),
+            });
+        }
+        if code == 0xE1 && bytes[marker_start + 4..header_end].starts_with(b"Exif\0\0") {
+            return Ok(match out {
+                Some(mut out) => {
+                    out.extend_from_slice(&bytes[marker_start..]);
+                    std::borrow::Cow::Owned(out)
+                }
+                None => std::borrow::Cow::Borrowed(bytes),
+            });
+        }
+        if code == 0xE1 {
+            out.get_or_insert_with(|| bytes[..marker_start].to_vec());
+        } else if let Some(out) = &mut out {
+            out.extend_from_slice(&bytes[marker_start..header_end]);
+        }
+        pos = header_end;
+    }
+}
+
 /// Remove every `APPn`/`COM` segment plus any bytes after `EOI`. All other
 /// segments and the scan data are preserved byte-for-byte.
 pub fn wipe(bytes: &[u8]) -> Result<Vec<u8>, Error> {

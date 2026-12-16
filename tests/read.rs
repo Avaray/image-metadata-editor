@@ -66,6 +66,45 @@ fn read_jpeg_prints_exif_and_custom() {
     assert_eq!(value, serde_json::json!({"exif": expected_exif(), "custom": expected_comment_custom()}));
 }
 
+fn app1_segment(payload: &[u8]) -> Vec<u8> {
+    let mut segment = vec![0xFF, 0xE1];
+    segment.extend_from_slice(&((payload.len() + 2) as u16).to_be_bytes());
+    segment.extend_from_slice(payload);
+    segment
+}
+
+#[test]
+fn read_jpeg_with_xmp_app1_before_exif_succeeds() {
+    let xmp = app1_segment(b"http://ns.adobe.com/xap/1.0/\0<x:xmpmeta>test</x:xmpmeta>");
+    let original = std::fs::read(fixture("photo.jpg")).unwrap();
+    let mut crafted = original[..2].to_vec();
+    crafted.extend_from_slice(&xmp);
+    crafted.extend_from_slice(&original[2..]);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("xmp-first.jpg");
+    std::fs::write(&path, &crafted).unwrap();
+    let value = stdout_json(run_read(&path));
+    assert_eq!(value, serde_json::json!({"exif": expected_exif(), "custom": expected_comment_custom()}));
+}
+
+#[test]
+fn read_jpeg_with_only_xmp_app1_has_no_metadata() {
+    let xmp = app1_segment(b"http://ns.adobe.com/xap/1.0/\0<x:xmpmeta>test</x:xmpmeta>");
+    let original = std::fs::read(fixture("photo.jpg")).unwrap();
+    // The fixture's first segment is its EXIF APP1: drop it, keep the rest.
+    assert_eq!(&original[6..10], b"Exif");
+    let segment_len = u16::from_be_bytes([original[4], original[5]]) as usize;
+    let exif_end = 4 + segment_len;
+    let mut crafted = original[..2].to_vec();
+    crafted.extend_from_slice(&xmp);
+    crafted.extend_from_slice(&original[exif_end..]);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("xmp-only.jpg");
+    std::fs::write(&path, &crafted).unwrap();
+    let value = stdout_json(run_read(&path));
+    assert_eq!(value, serde_json::json!({}));
+}
+
 #[test]
 fn read_webp_prints_exif_and_custom() {
     let value = stdout_json(run_read(&fixture("photo.webp")));

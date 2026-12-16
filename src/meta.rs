@@ -78,7 +78,18 @@ fn read_metadata_impl(bytes: &[u8], format: ImageFormat, traverse_output: bool) 
     let parsed = match (&chunks, tiff_payload) {
         (Some(_), Some(tiff)) => parse_exif(&tiff)?,
         (Some(_), None) => None,
-        (None, _) => parse_exif(bytes)?,
+        (None, _) => {
+            // A JPEG whose first APP1 segment is XMP (not EXIF) makes the
+            // parser fail the whole file; hide non-EXIF APP1 segments.
+            let stripped;
+            let input: &[u8] = if format == ImageFormat::Jpeg {
+                stripped = crate::jpeg::drop_pre_exif_app1(bytes).map_err(|err| Error::runtime(format!("cannot read metadata: {err}")))?;
+                &stripped
+            } else {
+                bytes
+            };
+            parse_exif(input)?
+        }
     };
     let has_exif = parsed.is_some();
 
