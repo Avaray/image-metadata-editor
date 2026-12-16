@@ -244,12 +244,17 @@ fn image_data(bytes: &[u8], format: ImageFormat) -> Result<Vec<u8>, Error> {
 pub fn write_atomic(dest: &Path, bytes: &[u8]) -> Result<(), Error> {
     let parent = dest.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let pid = std::process::id();
+    let mut last_err: Option<std::io::Error> = None;
     for attempt in 0..100u32 {
         let temp = parent.join(format!(".ime-{pid}-{attempt}.tmp"));
         let mut file = match std::fs::OpenOptions::new().write(true).create_new(true).open(&temp) {
             Ok(file) => file,
-            Err(_) => continue,
-            // Name taken (or another transient failure): try the next name.
+            Err(err) => {
+                // Name taken (or a real failure like a missing directory):
+                // remember it so exhaustion reports the actual cause.
+                last_err = Some(err);
+                continue;
+            }
         };
         let outcome = (|| -> Result<(), Error> {
             use std::io::Write as _;
@@ -263,7 +268,10 @@ pub fn write_atomic(dest: &Path, bytes: &[u8]) -> Result<(), Error> {
         }
         return outcome;
     }
-    Err(Error::runtime(format!("cannot write to '{}': no free temporary name", dest.display())))
+    match last_err {
+        Some(err) => Err(Error::runtime(format!("cannot write to '{}': {err}", dest.display()))),
+        None => Err(Error::runtime(format!("cannot write to '{}': no free temporary name", dest.display()))),
+    }
 }
 
 /// Move `temp` over `dest`. Unix `rename` replaces atomically; Windows needs

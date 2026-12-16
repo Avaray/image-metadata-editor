@@ -197,6 +197,17 @@ fn set_on_bare_files_creates_metadata() {
 }
 
 #[test]
+fn output_to_missing_directory_reports_the_io_error() {
+    let (_dir, path) = work_copy("photo.jpg");
+    let missing = path.parent().unwrap().join("nope").join("out.jpg");
+    #[cfg(windows)]
+    let expected = "The system cannot find";
+    #[cfg(not(windows))]
+    let expected = "No such file or directory";
+    run_ime().arg(&path).arg("--set").arg(r#"{"exif": {"Make": "X"}}"#).arg("--output").arg(&missing).assert().failure().stderr(predicate::str::contains(expected));
+}
+
+#[test]
 fn output_leaves_original_untouched() {
     let (_dir, path) = work_copy("photo.png");
     let before = std::fs::read(&path).unwrap();
