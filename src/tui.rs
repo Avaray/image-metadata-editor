@@ -1124,6 +1124,11 @@ impl App {
     fn search_jump(&mut self, needle: &str, panel: Focus) {
         match panel {
             Focus::Files => {
+                // Like cursor movement, a jump to another file must not
+                // silently discard unsaved edits.
+                if self.check_unsaved() {
+                    return;
+                }
                 let needle = needle.to_lowercase();
                 if let Some(index) = self.entries.iter().position(|entry| entry.name.to_lowercase().contains(&needle)) {
                     self.file_cursor = index;
@@ -1567,5 +1572,20 @@ mod tests {
             }
         }
         assert!(text.contains("boom"), "preview error not rendered:\n{text}");
+    }
+
+    /// A file search jump must honor the same unsaved-changes guard as
+    /// cursor movement instead of silently discarding edits.
+    #[test]
+    fn search_jump_to_file_is_blocked_by_unsaved_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(dir.path().to_path_buf(), None, false, false, false);
+        app.pending_dir = None;
+        app.entries = vec![FileEntry { name: "a.png".to_string(), path: dir.path().join("a.png"), is_dir: false, is_parent: false }, FileEntry { name: "b.png".to_string(), path: dir.path().join("b.png"), is_dir: false, is_parent: false }];
+        app.file_cursor = 0;
+        app.preview_modified = true;
+        app.search_jump("b", Focus::Files);
+        assert_eq!(app.file_cursor, 0);
+        assert!(app.status.as_deref().is_some_and(|status| status.contains("Unsaved changes")));
     }
 }
