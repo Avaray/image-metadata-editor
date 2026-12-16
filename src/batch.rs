@@ -55,17 +55,24 @@ pub fn collect(root: &Path, recursive: bool) -> Vec<Entry> {
         if kind.is_dir() || !kind.is_file() {
             continue;
         }
-        let bytes = match std::fs::read(path) {
-            Ok(bytes) => bytes,
+        // Sniff only the leading bytes: detection needs at most 12, and a
+        // candidate must not cost a full read of a potentially huge file.
+        match head_is_image(path) {
+            Ok(true) => entries.push(Entry::Work { path: path.to_path_buf() }),
+            Ok(false) => {}
             Err(err) => {
                 entries.push(Entry::Failed { path: display.clone(), message: format!("cannot read '{display}': {err}") });
-                continue;
             }
-        };
-        if format::detect(&bytes).is_some() {
-            entries.push(Entry::Work { path: path.to_path_buf() });
         }
     }
     entries.sort_by_key(|entry| entry.display());
     entries
+}
+
+fn head_is_image(path: &Path) -> std::io::Result<bool> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path)?;
+    let mut head = Vec::new();
+    file.by_ref().take(12).read_to_end(&mut head)?;
+    Ok(format::detect(&head).is_some())
 }
