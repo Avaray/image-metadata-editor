@@ -194,6 +194,15 @@ fn run_little_exif(buffer: &mut Vec<u8>, format: ImageFormat, sets: Vec<ExifTag>
         ImageFormat::Jpeg => FileExtension::JPEG,
         ImageFormat::Webp => FileExtension::WEBP,
     };
+    // A non-EXIF APP1 segment (usually XMP) ahead of the EXIF segment makes
+    // little_exif misparse the file; strip such segments for the rewrite and
+    // splice them back afterwards so they survive untouched.
+    let mut dropped_app1: Vec<Vec<u8>> = Vec::new();
+    if format == ImageFormat::Jpeg {
+        let (stripped, segments) = jpeg::split_pre_exif_app1(buffer)?;
+        dropped_app1 = segments;
+        *buffer = stripped.into_owned();
+    }
     let mut metadata = match Metadata::new_from_vec(buffer, file_type) {
         Ok(metadata) => metadata,
         Err(_) if !has_exif => Metadata::new(),
@@ -211,7 +220,11 @@ fn run_little_exif(buffer: &mut Vec<u8>, format: ImageFormat, sets: Vec<ExifTag>
     for tag in sets {
         metadata.set_tag(tag);
     }
-    metadata.write_to_vec(buffer, file_type).map_err(|err| Error::runtime(format!("cannot encode EXIF metadata: {err}")))
+    metadata.write_to_vec(buffer, file_type).map_err(|err| Error::runtime(format!("cannot encode EXIF metadata: {err}")))?;
+    if !dropped_app1.is_empty() {
+        *buffer = jpeg::insert_before_exif_app1(buffer, &dropped_app1)?;
+    }
+    Ok(())
 }
 
 /// Post-write verification (`03-business-logic.md`): the image-data bytes of

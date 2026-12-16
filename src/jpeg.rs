@@ -79,42 +79,79 @@ pub fn scan_range(bytes: &[u8]) -> Result<(usize, usize), Error> {
 /// such a segment for the EXIF segment and fail outright. Scanning stops at
 /// the EXIF segment; everything from there on is copied verbatim.
 pub fn drop_pre_exif_app1(bytes: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>, Error> {
+    Ok(split_pre_exif_app1(bytes)?.0)
+}
+
+/// Like [`drop_pre_exif_app1`], but also returns the dropped segments'
+/// raw bytes in order, so a rewrite can splice them back in afterwards.
+pub fn split_pre_exif_app1(bytes: &[u8]) -> Result<(std::borrow::Cow<'_, [u8]>, Vec<Vec<u8>>), Error> {
     check_signature(bytes)?;
     let mut out: Option<Vec<u8>> = None;
+    let mut dropped: Vec<Vec<u8>> = Vec::new();
     let mut pos = 2;
     loop {
         let (code, marker_start, header_end) = read_marker(bytes, pos)?;
         if code == 0xDA {
-            return Ok(match out {
-                Some(mut out) => {
-                    out.extend_from_slice(&bytes[marker_start..]);
-                    std::borrow::Cow::Owned(out)
-                }
-                None => std::borrow::Cow::Borrowed(bytes),
-            });
+            return Ok((
+                match out {
+                    Some(mut out) => {
+                        out.extend_from_slice(&bytes[marker_start..]);
+                        std::borrow::Cow::Owned(out)
+                    }
+                    None => std::borrow::Cow::Borrowed(bytes),
+                },
+                dropped,
+            ));
         }
         if code == 0xD9 {
-            return Ok(match out {
-                Some(mut out) => {
-                    out.extend_from_slice(&bytes[marker_start..header_end]);
-                    std::borrow::Cow::Owned(out)
-                }
-                None => std::borrow::Cow::Borrowed(bytes),
-            });
+            return Ok((
+                match out {
+                    Some(mut out) => {
+                        out.extend_from_slice(&bytes[marker_start..header_end]);
+                        std::borrow::Cow::Owned(out)
+                    }
+                    None => std::borrow::Cow::Borrowed(bytes),
+                },
+                dropped,
+            ));
         }
         if code == 0xE1 && bytes[marker_start + 4..header_end].starts_with(b"Exif\0\0") {
-            return Ok(match out {
-                Some(mut out) => {
-                    out.extend_from_slice(&bytes[marker_start..]);
-                    std::borrow::Cow::Owned(out)
-                }
-                None => std::borrow::Cow::Borrowed(bytes),
-            });
+            return Ok((
+                match out {
+                    Some(mut out) => {
+                        out.extend_from_slice(&bytes[marker_start..]);
+                        std::borrow::Cow::Owned(out)
+                    }
+                    None => std::borrow::Cow::Borrowed(bytes),
+                },
+                dropped,
+            ));
         }
         if code == 0xE1 {
+            dropped.push(bytes[marker_start..header_end].to_vec());
             out.get_or_insert_with(|| bytes[..marker_start].to_vec());
         } else if let Some(out) = &mut out {
             out.extend_from_slice(&bytes[marker_start..header_end]);
+        }
+        pos = header_end;
+    }
+}
+
+/// Splice raw segments in immediately before the EXIF `APP1` segment, or
+/// before the `SOS`/`EOI` marker when there is no EXIF segment.
+pub fn insert_before_exif_app1(bytes: &[u8], segments: &[Vec<u8>]) -> Result<Vec<u8>, Error> {
+    check_signature(bytes)?;
+    let mut pos = 2;
+    loop {
+        let (code, marker_start, header_end) = read_marker(bytes, pos)?;
+        let is_exif = code == 0xE1 && bytes[marker_start + 4..header_end].starts_with(b"Exif\0\0");
+        if is_exif || code == 0xDA || code == 0xD9 {
+            let mut out = bytes[..marker_start].to_vec();
+            for segment in segments {
+                out.extend_from_slice(segment);
+            }
+            out.extend_from_slice(&bytes[marker_start..]);
+            return Ok(out);
         }
         pos = header_end;
     }

@@ -197,6 +197,31 @@ fn set_on_bare_files_creates_metadata() {
 }
 
 #[test]
+fn set_preserves_xmp_app1_segment_before_exif() {
+    let (_dir, path) = work_copy("photo.jpg");
+    let original = std::fs::read(&path).unwrap();
+    let xmp_payload = b"http://ns.adobe.com/xap/1.0/\0<x:xmpmeta>test</x:xmpmeta>";
+    let mut xmp_segment = vec![0xFF, 0xE1];
+    xmp_segment.extend_from_slice(&((xmp_payload.len() + 2) as u16).to_be_bytes());
+    xmp_segment.extend_from_slice(xmp_payload);
+    let mut crafted = original[..2].to_vec();
+    crafted.extend_from_slice(&xmp_segment);
+    crafted.extend_from_slice(&original[2..]);
+    std::fs::write(&path, &crafted).unwrap();
+
+    run_ime().arg(&path).arg("--set").arg(r#"{"exif": {"Make": "XmpTest"}}"#).assert().success();
+    let after = std::fs::read(&path).unwrap();
+    assert!(after.windows(xmp_payload.len()).any(|window| window == xmp_payload), "XMP segment must survive a --set");
+    assert_eq!(read_json(&path)["exif"]["Make"], Value::String("XmpTest".to_string()));
+
+    // Clearing every tag must not lose the XMP segment either.
+    run_ime().arg(&path).arg("--set").arg(r#"{"exif": null, "custom": null}"#).assert().success();
+    let after = std::fs::read(&path).unwrap();
+    assert!(after.windows(xmp_payload.len()).any(|window| window == xmp_payload), "XMP segment must survive clearing exif/custom");
+    assert!(read_json(&path).get("exif").is_none());
+}
+
+#[test]
 fn output_to_missing_directory_reports_the_io_error() {
     let (_dir, path) = work_copy("photo.jpg");
     let missing = path.parent().unwrap().join("nope").join("out.jpg");
