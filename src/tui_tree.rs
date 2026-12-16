@@ -345,6 +345,11 @@ fn build_fragment(stored: &Value, display: &Value, path: &[Segment], edit: &Edit
     // Embedding boundary: structured on screen, a JSON string on disk.
     // Apply the edit to the display form and re-serialize it as a string.
     if stored.is_string() && (display.is_object() || display.is_array()) {
+        // Deleting the embedded node itself must delete the carrying key,
+        // not replace its text with the literal string "null".
+        if path.is_empty() && matches!(edit, Edit::Delete) {
+            return Value::Null;
+        }
         let mut new_display = display.clone();
         apply_display_edit(&mut new_display, path, edit);
         return Value::String(serde_json::to_string(&new_display).unwrap_or_default());
@@ -430,5 +435,46 @@ fn apply_display_edit(node: &mut Value, path: &[Segment], edit: &Edit) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn embedded_tree() -> MetaTree {
+        MetaTree::new(json!({"custom": {"PngText": {"workflow": "{\"a\":1,\"b\":2}"}}}))
+    }
+
+    fn workflow_path() -> Vec<Segment> {
+        vec![Segment::Key("custom".to_string()), Segment::Key("PngText".to_string()), Segment::Key("workflow".to_string())]
+    }
+
+    /// Deleting an embedded JSON document node must delete its carrying key,
+    /// not rewrite it as the literal text "null".
+    #[test]
+    fn delete_embedded_node_deletes_carrying_key() {
+        let tree = embedded_tree();
+        let payload = tree.build_edit_payload(&workflow_path(), &Edit::Delete);
+        assert_eq!(payload, json!({"custom": {"PngText": {"workflow": Value::Null}}}));
+    }
+
+    #[test]
+    fn delete_inside_embedded_node_rewrites_the_string() {
+        let tree = embedded_tree();
+        let mut path = workflow_path();
+        path.push(Segment::Key("a".to_string()));
+        let payload = tree.build_edit_payload(&path, &Edit::Delete);
+        assert_eq!(payload, json!({"custom": {"PngText": {"workflow": "{\"b\":2}"}}}));
+    }
+
+    #[test]
+    fn set_inside_embedded_node_rewrites_the_string() {
+        let tree = embedded_tree();
+        let mut path = workflow_path();
+        path.push(Segment::Key("a".to_string()));
+        let payload = tree.build_edit_payload(&path, &Edit::Set(json!(9)));
+        assert_eq!(payload, json!({"custom": {"PngText": {"workflow": "{\"a\":9,\"b\":2}"}}}));
     }
 }
