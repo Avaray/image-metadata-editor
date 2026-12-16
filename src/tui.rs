@@ -43,7 +43,10 @@ pub fn run(initial: &Path, power: bool, watch: bool, expand: bool) -> Result<(),
     }
     terminal::enable_raw_mode().map_err(|err| Error::runtime(format!("cannot start TUI: {err}")))?;
     let mut stdout = std::io::stdout();
-    execute!(stdout, terminal::EnterAlternateScreen).map_err(|err| Error::runtime(format!("cannot start TUI: {err}")))?;
+    if let Err(err) = execute!(stdout, terminal::EnterAlternateScreen) {
+        let _ = terminal::disable_raw_mode();
+        return Err(Error::runtime(format!("cannot start TUI: {err}")));
+    }
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = terminal::disable_raw_mode();
@@ -51,7 +54,14 @@ pub fn run(initial: &Path, power: bool, watch: bool, expand: bool) -> Result<(),
         default_hook(info);
     }));
 
-    let mut terminal = Terminal::new(CrosstermBackend::new(stdout)).map_err(|err| Error::runtime(format!("cannot start TUI: {err}")))?;
+    let mut terminal = match Terminal::new(CrosstermBackend::new(stdout)) {
+        Ok(terminal) => terminal,
+        Err(err) => {
+            let _ = terminal::disable_raw_mode();
+            let _ = execute!(std::io::stdout(), terminal::LeaveAlternateScreen);
+            return Err(Error::runtime(format!("cannot start TUI: {err}")));
+        }
+    };
     let mut app = App::new(dir, select, power, watch, expand);
     let result = event_loop(&mut app, &mut terminal);
 
