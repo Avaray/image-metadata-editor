@@ -324,3 +324,404 @@ pub fn build(name: &str, value: &Value) -> Result<ExifTag, Error> {
         _ => Err(Error::runtime(format!("exif tag '{name}' cannot be set explicitly"))),
     }
 }
+
+/// Every tag name known to [`lookup`], in table order.
+pub const TAG_NAMES: &[&str] = &[
+    "GPSVersionID",
+    "GPSLatitudeRef",
+    "GPSLatitude",
+    "GPSLongitudeRef",
+    "GPSLongitude",
+    "GPSAltitudeRef",
+    "GPSAltitude",
+    "GPSTimeStamp",
+    "GPSSatellites",
+    "GPSStatus",
+    "GPSMeasureMode",
+    "GPSDOP",
+    "GPSSpeedRef",
+    "GPSSpeed",
+    "GPSTrackRef",
+    "GPSTrack",
+    "GPSImgDirectionRef",
+    "GPSImgDirection",
+    "GPSMapDatum",
+    "GPSDestLatitudeRef",
+    "GPSDestLatitude",
+    "GPSDestLongitudeRef",
+    "GPSDestLongitude",
+    "GPSDestBearingRef",
+    "GPSDestBearing",
+    "GPSDestDistanceRef",
+    "GPSDestDistance",
+    "GPSProcessingMethod",
+    "GPSAreaInformation",
+    "GPSDateStamp",
+    "GPSDifferential",
+    "GPSHPositioningError",
+    "InteroperabilityIndex",
+    "InteroperabilityVersion",
+    "ImageWidth",
+    "ImageHeight",
+    "BitsPerSample",
+    "Compression",
+    "PhotometricInterpretation",
+    "CellWidth",
+    "CellHeight",
+    "ImageDescription",
+    "Make",
+    "Model",
+    "Orientation",
+    "SamplesPerPixel",
+    "RowsPerStrip",
+    "XResolution",
+    "YResolution",
+    "PlanarConfiguration",
+    "ResolutionUnit",
+    "TransferFunction",
+    "Software",
+    "ModifyDate",
+    "Artist",
+    "WhitePoint",
+    "PrimaryChromaticities",
+    "ColorMap",
+    "YCbCrCoefficients",
+    "YCbCrSubSampling",
+    "YCbCrPositioning",
+    "ReferenceBlackWhite",
+    "Copyright",
+    "ExposureTime",
+    "FNumber",
+    "ExifOffset",
+    "ExposureProgram",
+    "SpectralSensitivity",
+    "GPSInfo",
+    "ISO",
+    "OECF",
+    "SensitivityType",
+    "StandardOutputSensitivity",
+    "RecommendedExposureIndex",
+    "ISOSpeed",
+    "ISOSpeedLatitudeyyy",
+    "ISOSpeedLatitudezzz",
+    "ExifVersion",
+    "DateTimeOriginal",
+    "CreateDate",
+    "OffsetTime",
+    "OffsetTimeOriginal",
+    "OffsetTimeDigitized",
+    "ComponentsConfiguration",
+    "CompressedBitsPerPixel",
+    "ShutterSpeedValue",
+    "ApertureValue",
+    "BrightnessValue",
+    "ExposureCompensation",
+    "MaxApertureValue",
+    "SubjectDistance",
+    "MeteringMode",
+    "LightSource",
+    "Flash",
+    "FocalLength",
+    "SubjectArea",
+    "MakerNote",
+    "UserComment",
+    "SubSecTime",
+    "SubSecTimeOriginal",
+    "SubSecTimeDigitized",
+    "AmbientTemperature",
+    "Humidity",
+    "Pressure",
+    "WaterDepth",
+    "Acceleration",
+    "CameraElevationAngle",
+    "FlashpixVersion",
+    "ColorSpace",
+    "ExifImageWidth",
+    "ExifImageHeight",
+    "RelatedSoundFile",
+    "InteropOffset",
+    "FlashEnergy",
+    "SpatialFrequencyResponse",
+    "FocalPlaneXResolution",
+    "FocalPlaneYResolution",
+    "FocalPlaneResolutionUnit",
+    "SubjectLocation",
+    "ExposureIndex",
+    "SensingMethod",
+    "FileSource",
+    "SceneType",
+    "CFAPattern",
+    "CustomRendered",
+    "ExposureMode",
+    "WhiteBalance",
+    "DigitalZoomRatio",
+    "FocalLengthIn35mmFormat",
+    "SceneCaptureType",
+    "GainControl",
+    "Contrast",
+    "Saturation",
+    "Sharpness",
+    "DeviceSettingDescription",
+    "SubjectDistanceRange",
+    "ImageUniqueID",
+    "OwnerName",
+    "SerialNumber",
+    "LensInfo",
+    "LensMake",
+    "LensModel",
+    "LensSerialNumber",
+    "CompositeImage",
+    "CompositeImageCount",
+    "CompositeImageExposureTimes",
+    "Gamma",
+];
+
+/// JSON value kind and component count accepted by [`build_tag`] for a
+/// tag, mirroring its match arms. Kinds mirror the `expect_*` helpers:
+/// list kinds accept a single value or an array (see `as_list`).
+pub fn value_spec(name: &str) -> (&'static str, Option<u32>) {
+    match name {
+        "GPSVersionID" => ("u8_list", Some(4)),
+        "GPSLatitudeRef" => ("text", Some(2)),
+        "GPSLatitude" => ("urational_list", Some(3)),
+        "GPSLongitudeRef" => ("text", Some(2)),
+        "GPSLongitude" => ("urational_list", Some(3)),
+        "GPSAltitudeRef" => ("u8_list", Some(1)),
+        "GPSAltitude" => ("urational_list", Some(1)),
+        "GPSTimeStamp" => ("urational_list", Some(3)),
+        "GPSSatellites" => ("text", None),
+        "GPSStatus" => ("text", Some(2)),
+        "GPSMeasureMode" => ("text", Some(2)),
+        "GPSDOP" => ("urational_list", Some(1)),
+        "GPSSpeedRef" => ("text", Some(2)),
+        "GPSSpeed" => ("urational_list", Some(1)),
+        "GPSTrackRef" => ("text", Some(2)),
+        "GPSTrack" => ("urational_list", Some(1)),
+        "GPSImgDirectionRef" => ("text", Some(2)),
+        "GPSImgDirection" => ("urational_list", Some(1)),
+        "GPSMapDatum" => ("text", None),
+        "GPSDestLatitudeRef" => ("text", Some(2)),
+        "GPSDestLatitude" => ("urational_list", Some(3)),
+        "GPSDestLongitudeRef" => ("text", Some(2)),
+        "GPSDestLongitude" => ("urational_list", Some(3)),
+        "GPSDestBearingRef" => ("text", Some(2)),
+        "GPSDestBearing" => ("urational_list", Some(1)),
+        "GPSDestDistanceRef" => ("text", Some(2)),
+        "GPSDestDistance" => ("urational_list", Some(1)),
+        "GPSProcessingMethod" => ("undef", None),
+        "GPSAreaInformation" => ("undef", None),
+        "GPSDateStamp" => ("text", Some(11)),
+        "GPSDifferential" => ("u16_list", Some(1)),
+        "GPSHPositioningError" => ("urational_list", Some(1)),
+        "InteroperabilityIndex" => ("text", Some(4)),
+        "InteroperabilityVersion" => ("undef", None),
+        "ImageWidth" => ("u32_list", Some(1)),
+        "ImageHeight" => ("u32_list", Some(1)),
+        "BitsPerSample" => ("u16_list", Some(3)),
+        "Compression" => ("u16_list", Some(1)),
+        "PhotometricInterpretation" => ("u16_list", Some(1)),
+        "CellWidth" => ("u16_list", Some(1)),
+        "CellHeight" => ("u16_list", Some(1)),
+        "ImageDescription" => ("text", None),
+        "Make" => ("text", None),
+        "Model" => ("text", None),
+        "Orientation" => ("u16_list", Some(1)),
+        "SamplesPerPixel" => ("u16_list", Some(1)),
+        "RowsPerStrip" => ("u32_list", Some(1)),
+        "XResolution" => ("urational_list", Some(1)),
+        "YResolution" => ("urational_list", Some(1)),
+        "PlanarConfiguration" => ("u16_list", Some(1)),
+        "ResolutionUnit" => ("u16_list", Some(1)),
+        "TransferFunction" => ("u16_list", Some(3)),
+        "Software" => ("text", None),
+        "ModifyDate" => ("text", Some(20)),
+        "Artist" => ("text", None),
+        "WhitePoint" => ("urational_list", Some(2)),
+        "PrimaryChromaticities" => ("urational_list", Some(6)),
+        "ColorMap" => ("u16_list", None),
+        "YCbCrCoefficients" => ("urational_list", Some(3)),
+        "YCbCrSubSampling" => ("u16_list", Some(2)),
+        "YCbCrPositioning" => ("u16_list", Some(1)),
+        "ReferenceBlackWhite" => ("urational_list", Some(6)),
+        "Copyright" => ("text", None),
+        "ExposureTime" => ("urational_list", Some(1)),
+        "FNumber" => ("urational_list", Some(1)),
+        "ExifOffset" => ("u32_list", Some(1)),
+        "ExposureProgram" => ("u16_list", Some(1)),
+        "SpectralSensitivity" => ("text", None),
+        "GPSInfo" => ("u32_list", Some(1)),
+        "ISO" => ("u16_list", None),
+        "OECF" => ("undef", None),
+        "SensitivityType" => ("u16_list", Some(1)),
+        "StandardOutputSensitivity" => ("u32_list", Some(1)),
+        "RecommendedExposureIndex" => ("u32_list", Some(1)),
+        "ISOSpeed" => ("u32_list", Some(1)),
+        "ISOSpeedLatitudeyyy" => ("u32_list", Some(1)),
+        "ISOSpeedLatitudezzz" => ("u32_list", Some(1)),
+        "ExifVersion" => ("undef", Some(4)),
+        "DateTimeOriginal" => ("text", Some(20)),
+        "CreateDate" => ("text", Some(20)),
+        "OffsetTime" => ("text", None),
+        "OffsetTimeOriginal" => ("text", None),
+        "OffsetTimeDigitized" => ("text", None),
+        "ComponentsConfiguration" => ("undef", None),
+        "CompressedBitsPerPixel" => ("urational_list", Some(1)),
+        "ShutterSpeedValue" => ("irational_list", Some(1)),
+        "ApertureValue" => ("urational_list", Some(1)),
+        "BrightnessValue" => ("irational_list", Some(1)),
+        "ExposureCompensation" => ("irational_list", Some(1)),
+        "MaxApertureValue" => ("urational_list", Some(1)),
+        "SubjectDistance" => ("urational_list", Some(1)),
+        "MeteringMode" => ("u16_list", Some(1)),
+        "LightSource" => ("u16_list", Some(1)),
+        "Flash" => ("u16_list", Some(1)),
+        "FocalLength" => ("urational_list", Some(1)),
+        "SubjectArea" => ("u16_list", Some(4)),
+        "MakerNote" => ("undef", None),
+        "SubSecTime" => ("text", None),
+        "SubSecTimeOriginal" => ("text", None),
+        "SubSecTimeDigitized" => ("text", None),
+        "AmbientTemperature" => ("irational_list", Some(1)),
+        "Humidity" => ("urational_list", Some(1)),
+        "Pressure" => ("urational_list", Some(1)),
+        "WaterDepth" => ("irational_list", Some(1)),
+        "Acceleration" => ("urational_list", Some(1)),
+        "CameraElevationAngle" => ("irational_list", Some(1)),
+        "FlashpixVersion" => ("undef", Some(4)),
+        "ColorSpace" => ("u16_list", Some(1)),
+        "ExifImageWidth" => ("u32_list", Some(1)),
+        "ExifImageHeight" => ("u32_list", Some(1)),
+        "RelatedSoundFile" => ("text", None),
+        "InteropOffset" => ("u32_list", Some(1)),
+        "FlashEnergy" => ("urational_list", Some(1)),
+        "SpatialFrequencyResponse" => ("u16_list", Some(1)),
+        "FocalPlaneXResolution" => ("urational_list", Some(1)),
+        "FocalPlaneYResolution" => ("urational_list", Some(1)),
+        "FocalPlaneResolutionUnit" => ("u16_list", Some(1)),
+        "SubjectLocation" => ("u16_list", Some(1)),
+        "ExposureIndex" => ("urational_list", Some(1)),
+        "SensingMethod" => ("u16_list", Some(1)),
+        "FileSource" => ("undef", None),
+        "SceneType" => ("undef", None),
+        "CFAPattern" => ("undef", None),
+        "CustomRendered" => ("u16_list", Some(1)),
+        "ExposureMode" => ("u16_list", Some(1)),
+        "WhiteBalance" => ("u16_list", Some(1)),
+        "DigitalZoomRatio" => ("urational_list", Some(1)),
+        "FocalLengthIn35mmFormat" => ("u16_list", Some(1)),
+        "SceneCaptureType" => ("u16_list", Some(1)),
+        "GainControl" => ("u16_list", Some(1)),
+        "Contrast" => ("u16_list", Some(1)),
+        "Saturation" => ("u16_list", Some(1)),
+        "Sharpness" => ("u16_list", Some(1)),
+        "DeviceSettingDescription" => ("undef", None),
+        "SubjectDistanceRange" => ("u16_list", Some(1)),
+        "ImageUniqueID" => ("text", None),
+        "OwnerName" => ("text", None),
+        "SerialNumber" => ("text", None),
+        "LensInfo" => ("urational_list", Some(4)),
+        "LensMake" => ("text", None),
+        "LensModel" => ("text", None),
+        "LensSerialNumber" => ("text", None),
+        "CompositeImage" => ("u16_list", Some(1)),
+        "CompositeImageCount" => ("u16_list", Some(2)),
+        "CompositeImageExposureTimes" => ("undef", None),
+        "Gamma" => ("urational_list", Some(1)),
+        _ => ("unsupported", None),
+    }
+}
+
+/// Machine-readable catalog of every known EXIF tag, for `--list-tags`.
+/// `UserComment` is reported as settable only through `custom.UserComment`,
+/// never through an `exif` entry (where `build_tag` rejects it).
+pub fn catalog() -> Vec<Value> {
+    let mut entries: Vec<Value> = TAG_NAMES
+        .iter()
+        .filter_map(|name| {
+            let spec = lookup(name)?;
+            let (kind, count) = value_spec(name);
+            let (value_type, settable) = if *name == "UserComment" {
+                ("custom", false)
+            } else if kind == "unsupported" {
+                (kind, false)
+            } else {
+                (kind, spec.settable)
+            };
+            Some(serde_json::json!({
+                "name": name,
+                "code": format!("0x{:04X}", spec.code),
+                "group": format!("{:?}", spec.group),
+                "settable": settable,
+                "value_type": value_type,
+                "count": count,
+            }))
+        })
+        .collect();
+    entries.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    entries
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn quoted_name(line: &str) -> Option<&str> {
+        line.trim_start().strip_prefix('"')?.split('"').next()
+    }
+
+    /// Names from the generated `lookup` match arms in this source file.
+    fn lookup_names_in_source() -> Vec<&'static str> {
+        include_str!("exif_tags.rs").lines().filter(|line| line.trim_start().starts_with('"') && line.contains("=> TagSpec")).filter_map(quoted_name).collect()
+    }
+
+    /// `(name, kind, count)` parsed from the `build_tag` match arms.
+    fn build_arms_in_source() -> Vec<(&'static str, &'static str, Option<u32>)> {
+        include_str!("exif_tags.rs")
+            .lines()
+            .filter(|line| line.trim_start().starts_with('"') && line.contains("=> Ok(ExifTag::"))
+            .filter_map(|line| {
+                let name = quoted_name(line)?;
+                let kind = line.split("(expect_").nth(1)?.split("(name").next()?;
+                let count = match line.rsplit(", Some(").next() {
+                    Some(rest) if rest != line => rest.split(')').next()?.parse().ok(),
+                    _ => None,
+                };
+                // `rsplit` above also matches when there is no ", Some(":
+                // then `rest` is the whole line; guard via the count parse.
+                Some((name, kind, count))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn tag_names_match_the_lookup_table() {
+        let mut from_source = lookup_names_in_source();
+        from_source.sort_unstable();
+        let mut listed: Vec<&str> = TAG_NAMES.to_vec();
+        listed.sort_unstable();
+        assert_eq!(listed, from_source);
+    }
+
+    #[test]
+    fn value_spec_matches_build_tag_arms() {
+        for (name, kind, count) in build_arms_in_source() {
+            assert_eq!(value_spec(name), (kind, count), "value_spec drifted from build_tag for {name}");
+        }
+    }
+
+    #[test]
+    fn catalog_covers_every_tag() {
+        let entries = catalog();
+        assert_eq!(entries.len(), TAG_NAMES.len());
+        let make = entries.iter().find(|entry| entry["name"] == "Make").unwrap();
+        assert_eq!(make["settable"], true);
+        assert_eq!(make["value_type"], "text");
+        assert_eq!(make["code"], "0x010F");
+        let latitude = entries.iter().find(|entry| entry["name"] == "GPSLatitude").unwrap();
+        assert_eq!(latitude["value_type"], "urational_list");
+        assert_eq!(latitude["count"], 3);
+        let comment = entries.iter().find(|entry| entry["name"] == "UserComment").unwrap();
+        assert_eq!(comment["settable"], false);
+        assert_eq!(comment["value_type"], "custom");
+    }
+}

@@ -60,6 +60,7 @@ fn run() -> Result<(), Error> {
     let mut output: Option<std::path::PathBuf> = None;
     let mut dry_run = false;
     let mut diff = false;
+    let mut list_tags = false;
     let mut report: Option<std::path::PathBuf> = None;
     let mut recursive = false;
     let mut tui = false;
@@ -88,6 +89,7 @@ fn run() -> Result<(), Error> {
             }
             lexopt::Arg::Long("dry-run") => dry_run = true,
             lexopt::Arg::Long("diff") => diff = true,
+            lexopt::Arg::Long("list-tags") => list_tags = true,
             lexopt::Arg::Long("report") => {
                 let value = parser.value().map_err(|_| Error::usage("--report requires a path argument"))?;
                 report = Some(std::path::PathBuf::from(value));
@@ -142,6 +144,15 @@ fn run() -> Result<(), Error> {
     }
     if tui && (writing || output.is_some() || dry_run || recursive) {
         return Err(Error::usage("--tui cannot be combined with --set, --wipe, --dry-run, --output, or --recursive"));
+    }
+    if list_tags {
+        if file.is_some() {
+            return Err(Error::usage("--list-tags cannot be used with a <file> argument"));
+        }
+        if tui {
+            return Err(Error::usage("--list-tags cannot be used with --tui"));
+        }
+        return print_json(&serde_json::json!({"tags": exif_tags::catalog()}));
     }
     let Some(file) = file else {
         if writing || output.is_some() || dry_run || recursive || report.is_some() {

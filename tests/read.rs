@@ -203,6 +203,29 @@ fn reads_image_from_stdin() {
 }
 
 #[test]
+fn list_tags_prints_the_tag_catalog() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ime")).arg("--list-tags").output().unwrap();
+    assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let tags = document["tags"].as_array().unwrap();
+    assert!(tags.len() > 100);
+    let find = |name: &str| tags.iter().find(|tag| tag["name"] == name).unwrap().clone();
+    let make = find("Make");
+    assert_eq!(make["code"], "0x010F");
+    assert_eq!(make["settable"], true);
+    assert_eq!(make["value_type"], "text");
+    let latitude = find("GPSLatitude");
+    assert_eq!(latitude["value_type"], "urational_list");
+    assert_eq!(latitude["count"], 3);
+    let comment = find("UserComment");
+    assert_eq!(comment["settable"], false);
+    assert_eq!(comment["value_type"], "custom");
+
+    let conflict = std::process::Command::new(env!("CARGO_BIN_EXE_ime")).arg("--list-tags").arg("photo.jpg").output().unwrap();
+    assert_eq!(conflict.status.code(), Some(2));
+}
+
+#[test]
 fn json_errors_wraps_errors_in_a_json_envelope() {
     let usage = std::process::Command::new(env!("CARGO_BIN_EXE_ime")).arg("--json-errors").arg("--bogus-flag").output().unwrap();
     assert_eq!(usage.status.code(), Some(2));
