@@ -626,6 +626,10 @@ impl App {
                 if self.pending_dir.is_some() {
                     return;
                 }
+                // Right and Enter both "open" the selected entry, except on
+                // `..`: Enter still goes up, Right does nothing there (Left
+                // is the way up).
+                let enter = key.code == KeyCode::Enter;
                 let target = self.entries.get(self.file_cursor).map(|e| (e.is_dir, e.is_parent, e.path.clone()));
                 match target {
                     Some((true, false, path)) => {
@@ -633,7 +637,7 @@ impl App {
                             self.navigate_to(path, None);
                         }
                     }
-                    Some((true, true, path)) => {
+                    Some((true, true, path)) if enter => {
                         if !self.check_unsaved() {
                             let select = self.dir.file_name().map(|n| n.to_string_lossy().into_owned());
                             self.navigate_to(path, select);
@@ -1731,5 +1735,24 @@ mod tests {
         assert!(app.quit);
         assert!(!app.preview_modified);
         assert_eq!(disk_metadata(&path)["exif"]["Make"], serde_json::json!("QuitMake"));
+    }
+
+    /// On the `..` entry, Enter goes up to the parent directory while Right
+    /// is a no-op (Left remains the other way up).
+    #[test]
+    fn right_on_parent_entry_is_noop_but_enter_goes_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let mut app = App::new(sub.clone(), None, false, false, false);
+        app.pending_dir = None;
+        app.entries = vec![FileEntry { name: "..".to_string(), path: dir.path().to_path_buf(), is_dir: true, is_parent: true }];
+        app.file_cursor = 0;
+
+        app.files_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        assert!(app.pending_dir.is_none(), "Right on .. must not start a navigation scan");
+
+        app.files_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.pending_dir.is_some(), "Enter on .. must navigate to the parent");
     }
 }
