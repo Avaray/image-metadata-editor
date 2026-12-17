@@ -569,6 +569,10 @@ impl App {
                 return;
             }
             KeyCode::Char('q') if key.modifiers == KeyModifiers::NONE => {
+                // Power mode auto-saves on quit instead of blocking.
+                if self.power && self.preview_modified {
+                    self.save_preview();
+                }
                 if !self.check_unsaved() {
                     self.quit = true;
                 }
@@ -902,14 +906,32 @@ impl App {
         if !self.preview_modified {
             return;
         }
-        let Some(path) = self.preview_path.as_ref() else { return };
-        let Some(bytes) = self.preview_bytes.as_ref() else { return };
-        match crate::write::write_atomic(path, bytes) {
-            Ok(()) => {
-                self.preview_modified = false;
-                self.set_status("File saved".to_string());
-            }
+        match self.persist_preview() {
+            Ok(()) => self.set_status("File saved".to_string()),
             Err(err) => self.set_status(format!("save failed: {err}")),
+        }
+    }
+
+    /// Write the in-memory preview bytes to the preview path, clearing the
+    /// modified flag on success.
+    fn persist_preview(&mut self) -> Result<(), String> {
+        let Some(path) = self.preview_path.as_ref() else { return Err("no file loaded".to_string()) };
+        let Some(bytes) = self.preview_bytes.as_ref() else { return Err("no file loaded".to_string()) };
+        crate::write::write_atomic(path, bytes).map_err(|err| err.to_string())?;
+        self.preview_modified = false;
+        Ok(())
+    }
+
+    /// In power mode, write a just-applied edit through to disk right away.
+    /// A failed write keeps `preview_modified` set (the edit stays applied in
+    /// memory and is reported via status) so it can still be saved manually
+    /// or discarded.
+    fn persist_if_power(&mut self) {
+        if self.power
+            && self.preview_modified
+            && let Err(err) = self.persist_preview()
+        {
+            self.set_status(format!("save failed: {err}"));
         }
     }
 
@@ -929,6 +951,13 @@ impl App {
                     self.preview_bytes = Some(outcome.bytes);
                     self.preview_modified = true;
                     self.reload_preview_memory();
+                    if self.power
+                        && self.preview_modified
+                        && let Err(err) = self.persist_preview()
+                    {
+                        self.set_status(format!("wiped in memory, save failed: {err}"));
+                        return;
+                    }
                 }
                 self.set_status(format!("wiped '{}'", path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default()));
             }
@@ -1168,8 +1197,10 @@ impl App {
 
     // -- writes -------------------------------------------------------------
 
-    /// Validate and immediately persist one tree edit through the same
-    /// atomic-write-and-verify pipeline `--set` uses, then reload the preview.
+    /// Validate one tree edit through the same merge pipeline `--set` uses
+    /// and apply it to the in-memory preview, verifying the result before
+    /// anything changes. In power mode a successful edit is also written to
+    /// disk immediately; invalid edits are rejected before any of this.
     fn commit_edit(&mut self, path: &[Segment], edit: &Edit) -> Result<(), String> {
         let bytes = self.preview_bytes.as_ref().ok_or_else(|| "no file loaded".to_string())?;
         let tree = self.tree.as_ref().ok_or_else(|| "no file loaded".to_string())?;
@@ -1184,6 +1215,7 @@ impl App {
             self.preview_modified = true;
         }
         self.reload_preview_memory();
+        self.persist_if_power();
         Ok(())
     }
 
@@ -1631,5 +1663,73 @@ mod tests {
         app.tree.as_mut().unwrap().drill_into_selected();
         app.meta_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
         assert!(matches!(app.overlay, Some(Overlay::NewKey { .. })));
+    }
+
+    fn app_with_photo(power: bool) -> (tempfile::TempDir, App, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.jpg");
+        std::fs::copy("tests/fixtures/photo.jpg", &path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let format = crate::format::detect(&bytes).unwrap();
+        let stored = crate::meta::read_metadata_raw(&bytes, format).unwrap().to_value();
+        let mut app = App::new(dir.path().to_path_buf(), None, power, false, false);
+        app.pending_dir = None;
+        app.preview_path = Some(path.clone());
+        app.preview_bytes = Some(bytes);
+        app.tree = Some(crate::tui_tree::MetaTree::new(stored));
+        (dir, app, path)
+    }
+
+    fn disk_metadata(path: &Path) -> Value {
+        let bytes = std::fs::read(path).unwrap();
+        let format = crate::format::detect(&bytes).unwrap();
+        crate::meta::read_metadata(&bytes, format).unwrap().to_value()
+    }
+
+    fn make_path() -> Vec<Segment> {
+        vec![Segment::Key("exif".to_string()), Segment::Key("Make".to_string())]
+    }
+
+    /// Power mode persists a valid edit immediately; normal mode keeps it in
+    /// memory until an explicit save.
+    #[test]
+    fn power_mode_persists_edits_immediately() {
+        let (_dir, mut app, path) = app_with_photo(true);
+        app.commit_edit(&make_path(), &Edit::Set(serde_json::json!("PowerMake"))).unwrap();
+        assert!(!app.preview_modified);
+        assert_eq!(disk_metadata(&path)["exif"]["Make"], serde_json::json!("PowerMake"));
+
+        let (_dir, mut app, path) = app_with_photo(false);
+        app.commit_edit(&make_path(), &Edit::Set(serde_json::json!("MemoryMake"))).unwrap();
+        assert!(app.preview_modified);
+        assert_eq!(disk_metadata(&path)["exif"]["Make"], serde_json::json!("TestMake"));
+        app.save_preview();
+        assert!(!app.preview_modified);
+        assert_eq!(disk_metadata(&path)["exif"]["Make"], serde_json::json!("MemoryMake"));
+    }
+
+    /// Power mode persists a wipe immediately as well.
+    #[test]
+    fn power_mode_persists_wipe_immediately() {
+        let (_dir, mut app, path) = app_with_photo(true);
+        app.wipe_file_at(&path.clone());
+        assert!(!app.preview_modified);
+        assert_eq!(disk_metadata(&path), serde_json::json!({}));
+    }
+
+    /// Power mode auto-saves pending changes on quit instead of blocking.
+    #[test]
+    fn power_mode_quit_auto_saves() {
+        let (_dir, mut app, path) = app_with_photo(true);
+        let bytes = std::fs::read(&path).unwrap();
+        let format = crate::format::detect(&bytes).unwrap();
+        let payload = crate::merge::parse_set_payload(r#"{"exif": {"Make": "QuitMake"}}"#).unwrap();
+        let outcome = crate::write::apply_set(&bytes, format, std::slice::from_ref(&payload)).unwrap();
+        app.preview_bytes = Some(outcome.bytes);
+        app.preview_modified = true;
+        app.on_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
+        assert!(app.quit);
+        assert!(!app.preview_modified);
+        assert_eq!(disk_metadata(&path)["exif"]["Make"], serde_json::json!("QuitMake"));
     }
 }
