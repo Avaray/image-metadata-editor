@@ -18,7 +18,7 @@ This describes the existing `.github/workflows/release.yml` pipeline and the npm
 | `armv7-unknown-linux-musleabihf` | `ubuntu-latest` | `cargo-zigbuild` | `ime-linux-armv7` |
 | `aarch64-apple-darwin` | `macos-latest` | native `cargo build` | `ime-macos-arm64` |
 | `x86_64-apple-darwin` | `macos-latest` | native `cargo build` | `ime-macos-amd64` |
-| `x86_64-pc-windows-msvc` | `ubuntu-latest` | `cargo-xwin` (cross) | `ime-windows-amd64.exe` |
+| `x86_64-pc-windows-msvc` | `windows-latest` | native `cargo build` | `ime-windows-amd64.exe` |
 
 All Linux targets are `musl` (static libc), not `gnu`, so the binaries run on any Linux distribution regardless of installed glibc version. Every dependency in `Cargo.toml` must keep building under all six of these; in particular, `arboard`'s Linux clipboard backend (`x11rb`) talks to the X server over a raw socket by default and does not need `libxcb.so`/`libX11.so`, so it's safe under static `musl` linking without extra system packages. A minority of environments (a Wayland compositor with no XWayland) may still lack clipboard support, since the `wayland-data-control` feature is not enabled — acceptable, not a blocker.
 
@@ -26,10 +26,10 @@ Each `workflow_dispatch` run can selectively enable/disable the Linux, Linux-ARM
 
 ## Publishing gates
 
-- A normal push-to-`main` release, once a new version is detected, always publishes to both crates.io and npm after all four build jobs succeed.
-- A `workflow_dispatch` run only publishes if its `full_publish` input is explicitly set to `true`; otherwise it builds and creates a GitHub Release without publishing to either registry (a dry-run/rehearsal mode).
-- `publish-crate` runs `cargo publish` once, from the workspace root.
-- `publish-npm` publishes up to seven packages: one per platform (only if that platform's binary artifact was actually produced — missing artifacts are skipped via `continue-on-error`/file-existence checks, not treated as failures) plus the wrapper package last.
+- A normal push-to-`main` release, once a new version is detected, publishes to both crates.io and npm only after `finalize-release` has published the draft (all six assets present, version not superseded — see below).
+- A `workflow_dispatch` run only publishes to the registries if its `full_publish` input is explicitly set to `true`; otherwise it builds and publishes the GitHub Release without touching crates.io/npm (a rehearsal mode). A *selective* manual run (a subset of platforms) never completes the asset set, so its draft simply stays unpublished and invisible.
+- `publish-crate` runs `cargo publish` once, from the workspace root, and only when the `Cargo.toml` version is strictly higher than the highest version already on crates.io.
+- `publish-npm` publishes up to seven packages: one per platform (only if that platform's binary was actually produced) plus the wrapper package last. The whole job is additionally guarded: it never publishes unless the release version is strictly higher than the current `latest` dist-tag of `@avaray/ime` on npm — publishing an older version would move `latest` backwards.
 
 ## npm package layout
 
@@ -46,7 +46,13 @@ Each `workflow_dispatch` run can selectively enable/disable the Linux, Linux-ARM
   `bin.js` must go through this explicit map, never `` `@avaray/ime-${os.platform()}-${os.arch()}` `` directly — that produces `ime-darwin-*` and `ime-linux-arm`, which don't exist as packages, silently breaking macOS and 32-bit ARM Linux while Linux x64/arm64 and Windows x64 happen to work by coincidence.
 - If either lookup misses (an unsupported platform/arch combination, or the matching optional dependency failed to install), `bin.js` exits `1` with a message naming the expected package and the manual install command, rather than crashing on an unhandled exception.
 
-## GitHub Release
+## GitHub Release lifecycle
 
-- One release per version tag, with every produced binary attached as a raw file, a SHA-256 checksum table for all attached files, and a changelog section auto-generated from Conventional Commit messages (`feat`/`fix`/`perf`/`refactor`/`revert`) since the previous `vX.Y.Z` tag.
-- The release step runs even if `full_publish` is off — a manual rehearsal still produces a real GitHub Release with real binaries, it just skips crates.io/npm.
+Releases are draft-first, because macOS runners can be cancelled while queued (GitHub's ~15 minute acquisition timeout: the job ends cancelled with `runner_id: 0` and no steps, through no fault of the build):
+
+- `open-release` creates (or reuses) an invisible **draft** for the version tag, with the description taken from the curated `CHANGELOG.md` section. It refuses to run if a *published* release already exists for the tag — the builds' `draft: true` uploads would otherwise unpublish it. The draft's author is whoever `RELEASE_TOKEN || github.token` resolves to.
+- Each build job attaches its binary to the draft as soon as it finishes. There is no staging directory and no download step in the publish path.
+- `finalize-release` publishes the draft (`gh release edit --draft=false`) only when all six expected assets are present. On a push-triggered run a missing asset fails the run loudly (the draft stays invisible either way); on a selective manual run it just stays a draft.
+- **Supersede rule**: if a strictly higher `vX.Y.Z` tag exists by the time a version could finalize (a newer version was pushed while this one waited), the older draft is deleted — its tag stays as a record of the attempt — and crates.io/npm publication is skipped. Publishing the older version anyway would move npm's `latest` dist-tag backwards. The crates.io and npm version guards above are independent second lines of defense.
+- `watchdog.yml` (scheduled every 30 minutes) completes stuck drafts: for the highest live incomplete draft it re-runs only the *failed* jobs of the owning release run (`gh run rerun --failed`, matched to the draft by tag SHA), so successful builds are never repeated — just the missing binaries get rebuilt. Attempts are spaced at least 3 hours apart, capped at 6 attempts per run and a 48-hour draft age; past a bound the watchdog goes red and leaves the draft for manual intervention. It does nothing while a release run is active, and applies the same supersede rule (delete, don't complete) to outdated drafts.
+- A manual rehearsal with `full_publish` off still publishes the GitHub Release (with real binaries) once complete; it just skips crates.io/npm.
