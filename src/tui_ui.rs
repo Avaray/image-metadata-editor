@@ -87,6 +87,13 @@ fn legend_text(app: &App) -> &'static str {
     }
 }
 
+/// Block for popup overlays. Same frame rules as the main panels: the title
+/// carries a space on both sides, and the content is inset one cell from
+/// the frame borders so nothing sits flush against them.
+fn overlay_block(title: &str) -> Block<'static> {
+    Block::bordered().title(format!(" {title} ")).padding(Padding::horizontal(1))
+}
+
 fn panel_block(title: String, focused: bool) -> Block<'static> {
     let border = if focused { Style::default().fg(Color::Cyan) } else { Style::default().fg(Color::DarkGray) };
     // Leading and trailing space: `┌ Files ┐` reads better than `┌Files┐`.
@@ -280,7 +287,7 @@ fn render_overlay(app: &mut App, frame: &mut Frame, area: Rect) {
             };
             let area = popup(area, 60, 6);
             frame.render_widget(ratatui::widgets::Clear, area);
-            let block = Block::bordered().title(title);
+            let block = overlay_block(title);
             let inner = block.inner(area);
             frame.render_widget(block, area);
             render_input(frame, input, inner, 0);
@@ -303,7 +310,7 @@ fn render_overlay(app: &mut App, frame: &mut Frame, area: Rect) {
             let area = popup(area, area.width * 70 / 100, area.height * 70 / 100);
             frame.render_widget(ratatui::widgets::Clear, area);
             let title = if is_json { "Edit JSON" } else { "Edit value" };
-            let block = Block::bordered().title(title);
+            let block = overlay_block(title);
             let inner = block.inner(area);
             frame.render_widget(block, area);
             if inner.width < 3 || inner.height < 3 {
@@ -338,7 +345,7 @@ fn render_overlay(app: &mut App, frame: &mut Frame, area: Rect) {
         Some(Overlay::Confirm { message, yes, .. }) => {
             let area = popup(area, 56, 7);
             frame.render_widget(ratatui::widgets::Clear, area);
-            let block = Block::bordered().title("Confirm");
+            let block = overlay_block("Confirm");
             let inner = block.inner(area);
             frame.render_widget(block, area);
             frame.render_widget(Paragraph::new(message.clone()), Rect::new(inner.x, inner.y, inner.width, 2));
@@ -355,7 +362,7 @@ fn render_overlay(app: &mut App, frame: &mut Frame, area: Rect) {
             let height = (2 + 2 + 1 + 1 + col_rows + 1 + 1 + 3) as u16;
             let popup_area = popup(area, 80, height);
             frame.render_widget(ratatui::widgets::Clear, popup_area);
-            let block = Block::bordered().title(" Help ").padding(Padding::horizontal(1));
+            let block = overlay_block("Help");
             let inner = block.inner(popup_area);
             frame.render_widget(block, popup_area);
 
@@ -403,7 +410,7 @@ fn overlay_editor(frame: &mut Frame, area: Rect, title: &str, input: &tui_input:
     let height = 4 + hints.len() as u16 + u16::from(error.is_some());
     let area = popup(area, 60, height);
     frame.render_widget(ratatui::widgets::Clear, area);
-    let block = Block::bordered().title(title.to_string());
+    let block = overlay_block(title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     render_input(frame, input, inner, 0);

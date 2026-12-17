@@ -1826,4 +1826,53 @@ mod tests {
         terminal.draw(|frame| crate::tui_ui::render(&mut app, frame)).unwrap();
         assert!(!app.redraw_requested);
     }
+
+    fn rendered_rows(app: &mut App) -> Vec<String> {
+        let backend = ratatui::backend::TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| crate::tui_ui::render(app, frame)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        (0..24).map(|y| (0..80).map(|x| buffer[(x, y)].symbol().to_string()).collect()).collect()
+    }
+
+    /// Every overlay frame follows the panel rules: the title carries a
+    /// space on both sides, and content is inset one cell from the borders.
+    #[test]
+    fn overlay_frames_pad_titles_and_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let make_app = || {
+            let mut app = App::new(dir.path().to_path_buf(), None, false, false, false);
+            app.pending_dir = None;
+            app
+        };
+
+        // The reported case: the delete-confirmation dialog.
+        let mut app = make_app();
+        app.overlay = Some(Overlay::Confirm { message: "Delete 'exif.Make'?".to_string(), action: ConfirmAction::DeleteNode(vec![]), yes: false });
+        let rows = rendered_rows(&mut app);
+        assert!(rows.iter().any(|row| row.contains(" Confirm ")), "confirm title must be spaced:\n{}", rows.join("\n"));
+        assert!(rows.iter().any(|row| row.contains("│ Delete")), "confirm message must be inset from the frame:\n{}", rows.join("\n"));
+
+        let mut app = make_app();
+        app.overlay = Some(Overlay::Search { input: Input::default(), panel: Focus::Files });
+        let rows = rendered_rows(&mut app);
+        assert!(rows.iter().any(|row| row.contains(" Search files ")), "search title must be spaced:\n{}", rows.join("\n"));
+        assert!(rows.iter().any(|row| row.contains("│ 0 matches")), "search match count must be inset:\n{}", rows.join("\n"));
+
+        let mut app = make_app();
+        app.overlay = Some(Overlay::NewKey { input: Input::default(), error: None });
+        let rows = rendered_rows(&mut app);
+        assert!(rows.iter().any(|row| row.contains(" New key name ")), "new-key title must be spaced:\n{}", rows.join("\n"));
+
+        let mut app = make_app();
+        app.overlay = Some(Overlay::LeafEdit { lines: vec![Input::new("x".to_string())], line: 0, path: vec![], error: None });
+        let rows = rendered_rows(&mut app);
+        assert!(rows.iter().any(|row| row.contains(" Edit value ")), "leaf editor title must be spaced:\n{}", rows.join("\n"));
+        assert!(rows.iter().any(|row| row.contains("│ x")), "leaf editor text must be inset:\n{}", rows.join("\n"));
+
+        let mut app = make_app();
+        app.overlay = Some(Overlay::Help);
+        let rows = rendered_rows(&mut app);
+        assert!(rows.iter().any(|row| row.contains(" Help ")), "help title must be spaced:\n{}", rows.join("\n"));
+    }
 }
