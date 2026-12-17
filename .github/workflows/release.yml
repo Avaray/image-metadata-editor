@@ -213,10 +213,16 @@ jobs:
           path: target/${{ matrix.target }}/release/${{ matrix.artifact }}
 
   build-windows:
-    name: Build Windows (x86_64-msvc)
-    runs-on: ubuntu-latest
+    name: Build Windows (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
     needs: check-version
     if: needs.check-version.outputs.is_new_version == 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_windows)
+    strategy:
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            artifact: ime-windows-amd64.exe
+            runner: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -224,43 +230,26 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-pc-windows-msvc
+          targets: ${{ matrix.target }}
 
       - name: Cache cargo registry and build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: x86_64-pc-windows-msvc
-
-      - name: Cache cargo-xwin binary
-        id: cargo-xwin-cache
-        uses: actions/cache@v6
-        with:
-          path: ~/.cargo/bin/cargo-xwin
-          key: cargo-xwin-bin-v1
-
-      - name: Install cargo-xwin
-        if: steps.cargo-xwin-cache.outputs.cache-hit != 'true'
-        run: cargo install --locked cargo-xwin
-
-      - name: Cache Windows SDK/CRT (xwin)
-        uses: actions/cache@v6
-        with:
-          path: /home/runner/.xwin-cache
-          key: xwin-sdk-v1
+          key: ${{ matrix.target }}
 
       - name: Build binary
-        env:
-          XWIN_CACHE_DIR: /home/runner/.xwin-cache
-        run: cargo xwin build --release --target x86_64-pc-windows-msvc
+        shell: bash
+        run: cargo build --release --target ${{ matrix.target }}
 
       - name: Rename binary for upload
-        run: mv target/x86_64-pc-windows-msvc/release/ime.exe target/x86_64-pc-windows-msvc/release/ime-windows-amd64.exe
+        shell: bash
+        run: mv target/${{ matrix.target }}/release/ime.exe target/${{ matrix.target }}/release/${{ matrix.artifact }}
 
       - name: Upload binary artifact
         uses: actions/upload-artifact@v7
         with:
-          name: ime-windows-amd64.exe
-          path: target/x86_64-pc-windows-msvc/release/ime-windows-amd64.exe
+          name: ${{ matrix.artifact }}
+          path: target/${{ matrix.target }}/release/${{ matrix.artifact }}
 
   create-release:
     name: Create GitHub Release
