@@ -1,4 +1,4 @@
-- Use English exclusively for all outputs, including chat responses, code comments, and documentation, regardless of the input language.
+- Chat responses to the user must be in Polish, regardless of the language the user writes in. Code, code comments, commits, and documentation must be in English.
 - Use strict Conventional Commits (<type>[scope]: <description>) with standard types (feat, fix, chore, etc.). The title must be <72 chars, in imperative mood, start lowercase, and have no trailing period. Always include a body with a bulleted list of all changes (Do not insert blank lines between bullet points). 
 - Always run `cargo fmt` to format the codebase before creating a git commit.
 - Do not execute a `git push` command and do not ask me to push changes after commiting.
