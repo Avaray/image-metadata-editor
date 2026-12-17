@@ -150,6 +150,47 @@ fn reads_file_with_misleading_extension() {
 }
 
 #[test]
+fn select_keeps_only_listed_dotted_paths() {
+    let picked = stdout_json(Command::cargo_bin("ime").unwrap().arg(fixture("photo.png")).arg("--select").arg("exif.Make,custom.PngText.workflow.project,exif.NoSuchTag").assert());
+    assert_eq!(picked, serde_json::json!({"exif": {"Make": "TestMake"}, "custom": {"PngText": {"workflow": {"project": "stage1"}}}}));
+
+    let emptied = stdout_json(Command::cargo_bin("ime").unwrap().arg(fixture("photo.png")).arg("--select").arg("exif.NoSuchTag").assert());
+    assert_eq!(emptied, Value::Object(Default::default()));
+}
+
+#[test]
+fn no_exif_and_no_custom_drop_sections() {
+    let without_exif = stdout_json(Command::cargo_bin("ime").unwrap().arg(fixture("photo.png")).arg("--no-exif").assert());
+    assert_eq!(without_exif, serde_json::json!({"custom": expected_png_custom()}));
+
+    let without_custom = stdout_json(Command::cargo_bin("ime").unwrap().arg(fixture("photo.png")).arg("--no-custom").assert());
+    assert_eq!(without_custom, serde_json::json!({"exif": expected_exif()}));
+
+    let bare = stdout_json(Command::cargo_bin("ime").unwrap().arg(fixture("photo.png")).arg("--no-exif").arg("--no-custom").assert());
+    assert_eq!(bare, Value::Object(Default::default()));
+}
+
+#[test]
+fn truncate_cuts_long_strings_and_records_length() {
+    let value = stdout_json(Command::cargo_bin("ime").unwrap().arg(fixture("photo.png")).arg("--truncate").arg("5").assert());
+    assert_eq!(value["exif"]["Make"], Value::String("TestM…[truncated, 8 chars total]".to_string()));
+    assert_eq!(value["exif"]["ISO"], serde_json::json!(400), "non-strings stay untouched");
+    assert_eq!(value["exif"]["Artist"], Value::String("404".to_string()), "short strings stay untouched");
+}
+
+#[test]
+fn projection_flags_reject_writes_and_bad_values() {
+    for args in [vec!["--no-exif", "--wipe"], vec!["--select", "exif.Make", "--set", "{}"], vec!["--truncate", "ten"], vec!["--select", "exif..Make"], vec!["--select", ""]] {
+        let mut cmd = Command::cargo_bin("ime").unwrap();
+        cmd.arg(fixture("photo.png"));
+        for arg in &args {
+            cmd.arg(arg);
+        }
+        cmd.assert().failure().code(2);
+    }
+}
+
+#[test]
 fn rejects_non_image_file() {
     run_read(&fixture("not_an_image.txt")).failure().code(1).stdout(predicate::str::is_empty()).stderr(predicate::str::contains("unsupported image format"));
 }

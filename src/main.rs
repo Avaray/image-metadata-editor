@@ -63,6 +63,10 @@ fn run() -> Result<(), Error> {
     let mut diff = false;
     let mut validate = false;
     let mut list_tags = false;
+    let mut select: Vec<String> = Vec::new();
+    let mut no_exif = false;
+    let mut no_custom = false;
+    let mut truncate: Option<usize> = None;
     let mut report: Option<std::path::PathBuf> = None;
     let mut recursive = false;
     let mut tui = false;
@@ -93,6 +97,22 @@ fn run() -> Result<(), Error> {
             lexopt::Arg::Long("diff") => diff = true,
             lexopt::Arg::Long("validate") => validate = true,
             lexopt::Arg::Long("list-tags") => list_tags = true,
+            lexopt::Arg::Long("select") => {
+                let value = parser.value().map_err(|_| Error::usage("--select requires a comma-separated path list"))?;
+                for part in value.to_string_lossy().split(',') {
+                    let part = part.trim();
+                    if part.is_empty() || part.split('.').any(|segment| segment.is_empty()) {
+                        return Err(Error::usage(format!("--select path '{part}' is not a valid dotted path")));
+                    }
+                    select.push(part.to_string());
+                }
+            }
+            lexopt::Arg::Long("no-exif") => no_exif = true,
+            lexopt::Arg::Long("no-custom") => no_custom = true,
+            lexopt::Arg::Long("truncate") => {
+                let value = parser.value().map_err(|_| Error::usage("--truncate requires a character count"))?;
+                truncate = Some(value.to_string_lossy().trim().parse().map_err(|_| Error::usage("--truncate requires a non-negative integer character count"))?);
+            }
             lexopt::Arg::Long("report") => {
                 let value = parser.value().map_err(|_| Error::usage("--report requires a path argument"))?;
                 report = Some(std::path::PathBuf::from(value));
@@ -149,6 +169,18 @@ fn run() -> Result<(), Error> {
     }
     if dry_run && output.is_some() {
         return Err(Error::usage("--dry-run and --output are mutually exclusive"));
+    }
+    let projection = Projection { select, no_exif, no_custom, truncate };
+    if projection.active() {
+        if writing {
+            return Err(Error::usage("--select, --no-exif, --no-custom, and --truncate only apply to reads"));
+        }
+        if tui {
+            return Err(Error::usage("--select, --no-exif, --no-custom, and --truncate cannot be used with --tui"));
+        }
+        if list_tags {
+            return Err(Error::usage("--select, --no-exif, --no-custom, and --truncate cannot be used with --list-tags"));
+        }
     }
     if report.as_deref().is_some_and(|path| path.as_os_str() == "-") {
         return Err(Error::usage("--report requires a file path ('-' is not supported)"));
@@ -233,26 +265,28 @@ fn run() -> Result<(), Error> {
 
     if stdin_image {
         let bytes = read_input(&file)?;
-        return run_single_reported("<stdin>", "<stdin>", None, &bytes, operation, output, dry_run, diff, report.as_deref());
+        return run_single_reported("<stdin>", "<stdin>", None, &bytes, operation, output, dry_run, diff, report.as_deref(), &projection);
     }
     let root = file.as_path();
     if matches!(std::fs::metadata(root), Ok(kind) if kind.is_dir()) {
         if !matches!(output, Output::InPlace) {
             return Err(Error::usage("--output cannot be used with a directory"));
         }
-        return run_batch(root, recursive, operation, dry_run, diff, report.as_deref());
+        return run_batch(root, recursive, operation, dry_run, diff, report.as_deref(), &projection);
     }
     let bytes = read_input(&file)?;
-    run_single_reported(&format!("'{}'", file.display()), &file.display().to_string(), Some(root), &bytes, operation, output, dry_run, diff, report.as_deref())
+    run_single_reported(&format!("'{}'", file.display()), &file.display().to_string(), Some(root), &bytes, operation, output, dry_run, diff, report.as_deref(), &projection)
 }
 
 /// Run one file and report `(changed, dropped_unknown_tags)` for `--report`.
-fn run_single(display: &str, in_place: Option<&std::path::Path>, bytes: &[u8], operation: Operation, output: Output, dry_run: bool, diff: bool) -> Result<(bool, usize), Error> {
+fn run_single(display: &str, in_place: Option<&std::path::Path>, bytes: &[u8], operation: Operation, output: Output, dry_run: bool, diff: bool, projection: &Projection) -> Result<(bool, usize), Error> {
     let detected = format::detect(bytes).ok_or_else(|| Error::runtime(format!("unsupported image format in {display}: expected PNG, JPEG, or WebP (detected by magic bytes)")))?;
     match operation {
         Operation::Read => {
             let metadata = meta::read_metadata(bytes, detected)?;
-            print_json(&metadata.to_value())?;
+            let mut value = metadata.to_value();
+            projection.apply(&mut value);
+            print_json(&value)?;
             Ok((false, 0))
         }
         Operation::Set(payloads) => {
@@ -286,8 +320,8 @@ fn run_single(display: &str, in_place: Option<&std::path::Path>, bytes: &[u8], o
 /// Run a single file and, when `--report` was requested, write a
 /// one-entry report document describing the outcome (also on failure,
 /// best-effort, before the original error propagates).
-fn run_single_reported(display: &str, report_path: &str, in_place: Option<&std::path::Path>, bytes: &[u8], operation: Operation, output: Output, dry_run: bool, diff: bool, report: Option<&std::path::Path>) -> Result<(), Error> {
-    match run_single(display, in_place, bytes, operation, output, dry_run, diff) {
+fn run_single_reported(display: &str, report_path: &str, in_place: Option<&std::path::Path>, bytes: &[u8], operation: Operation, output: Output, dry_run: bool, diff: bool, report: Option<&std::path::Path>, projection: &Projection) -> Result<(), Error> {
+    match run_single(display, in_place, bytes, operation, output, dry_run, diff, projection) {
         Ok((changed, unknown_tags)) => {
             if let Some(report) = report {
                 write_report(report, &[ReportEntry { path: report_path.to_string(), status: "ok", changed, unknown_tags, error: None }])?;
@@ -300,6 +334,82 @@ fn run_single_reported(display: &str, report_path: &str, in_place: Option<&std::
             }
             Err(err)
         }
+    }
+}
+
+/// A read-output projection (`--select`, `--no-exif`, `--no-custom`,
+/// `--truncate`): filters or shrinks the JSON document a read prints.
+/// Applied in order: section removal, path selection, truncation.
+struct Projection {
+    select: Vec<String>,
+    no_exif: bool,
+    no_custom: bool,
+    truncate: Option<usize>,
+}
+
+impl Projection {
+    fn active(&self) -> bool {
+        !self.select.is_empty() || self.no_exif || self.no_custom || self.truncate.is_some()
+    }
+
+    fn apply(&self, value: &mut serde_json::Value) {
+        if let serde_json::Value::Object(root) = value {
+            if self.no_exif {
+                root.remove("exif");
+            }
+            if self.no_custom {
+                root.remove("custom");
+            }
+        }
+        if !self.select.is_empty() {
+            let mut picked = serde_json::Map::new();
+            for path in &self.select {
+                let segments: Vec<&str> = path.split('.').collect();
+                if let Some(subtree) = lookup_path(value, &segments) {
+                    insert_path(&mut picked, &segments, subtree.clone());
+                }
+            }
+            *value = serde_json::Value::Object(picked);
+        }
+        if let Some(limit) = self.truncate {
+            truncate_strings(value, limit);
+        }
+    }
+}
+
+fn lookup_path<'a>(value: &'a serde_json::Value, segments: &[&str]) -> Option<&'a serde_json::Value> {
+    let mut current = value;
+    for segment in segments {
+        current = current.as_object()?.get(*segment)?;
+    }
+    Some(current)
+}
+
+fn insert_path(root: &mut serde_json::Map<String, serde_json::Value>, segments: &[&str], subtree: serde_json::Value) {
+    if segments.len() == 1 {
+        root.insert(segments[0].to_string(), subtree);
+        return;
+    }
+    let entry = root.entry(segments[0].to_string()).or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    if let serde_json::Value::Object(child) = entry {
+        insert_path(child, &segments[1..], subtree);
+    }
+}
+
+/// Replace every string longer than `limit` characters with its first
+/// `limit` characters plus a marker recording the original length.
+fn truncate_strings(value: &mut serde_json::Value, limit: usize) {
+    match value {
+        serde_json::Value::String(text) => {
+            let total = text.chars().count();
+            if total > limit {
+                let prefix: String = text.chars().take(limit).collect();
+                *text = format!("{prefix}…[truncated, {total} chars total]");
+            }
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|item| truncate_strings(item, limit)),
+        serde_json::Value::Object(entries) => entries.values_mut().for_each(|entry| truncate_strings(entry, limit)),
+        _ => {}
     }
 }
 
@@ -451,10 +561,10 @@ fn warn_dropped_unknown(count: usize) {
     }
 }
 
-fn run_batch(dir: &std::path::Path, recursive: bool, operation: Operation, dry_run: bool, diff: bool, report: Option<&std::path::Path>) -> Result<(), Error> {
+fn run_batch(dir: &std::path::Path, recursive: bool, operation: Operation, dry_run: bool, diff: bool, report: Option<&std::path::Path>, projection: &Projection) -> Result<(), Error> {
     let entries = batch::collect(dir, recursive);
     match operation {
-        Operation::Read => batch_read(&entries, report),
+        Operation::Read => batch_read(&entries, report, projection),
         Operation::Validate(payloads) => batch_validate(&entries, &payloads, report),
         Operation::Set(payloads) => {
             let op = BatchOp::Set(&payloads);
@@ -470,7 +580,7 @@ fn run_batch(dir: &std::path::Path, recursive: bool, operation: Operation, dry_r
 /// A batch read prints the aggregated `{ "<path>": <metadata> }` object to
 /// stdout. Per-file failures go to stderr without stopping the batch; stdout
 /// stays pure JSON. Any failure means exit `1` once the batch completes.
-fn batch_read(entries: &[batch::Entry], report: Option<&std::path::Path>) -> Result<(), Error> {
+fn batch_read(entries: &[batch::Entry], report: Option<&std::path::Path>, projection: &Projection) -> Result<(), Error> {
     let mut aggregated = serde_json::Map::new();
     let mut collected: Vec<ReportEntry> = Vec::new();
     let mut errors = 0u32;
@@ -484,7 +594,8 @@ fn batch_read(entries: &[batch::Entry], report: Option<&std::path::Path>) -> Res
             batch::Entry::Work { path } => {
                 let display = path.display().to_string();
                 match read_batch_file(path) {
-                    Ok(value) => {
+                    Ok(mut value) => {
+                        projection.apply(&mut value);
                         collected.push(ReportEntry { path: display.clone(), status: "ok", changed: false, unknown_tags: 0, error: None });
                         aggregated.insert(display, value);
                     }
@@ -720,7 +831,7 @@ fn read_input(path: &std::path::Path) -> Result<Vec<u8>, Error> {
 
 fn print_help() -> Result<(), Error> {
     let text = format!(
-        "ime {} — read, write, and wipe metadata in PNG, JPEG, and WebP files.\n\nUsage:\n  ime <file>                          Print all metadata as JSON to stdout (use - for stdin)\n  ime <dir> [--recursive]             Print {{\"<path>\": <metadata>}} for every image in the directory\n  ime <file|dir> --set <JSON>         Merge a JSON object into the metadata (repeatable)\n  ime <file|dir> --wipe               Remove all metadata\n  ime <file|dir> --set <JSON> --dry-run  Print the would-be result without writing anything\n  ime <file> --set <JSON> -o <path>   Write the result to <path> instead (use - for stdout)\n  ime [--tui] [<path>]                Open the interactive TUI (default directory: current)\n  ime --help                          Print this help and exit\n  ime --version                       Print the version number and exit\n\n<JSON> is inline JSON5, - (read the payload from stdin), or @<path> (read it from a file).\n--set and --wipe are mutually exclusive; --output works on a single file only.\nWith stdin input and no --output, write results go to stdout.\n--power skips TUI confirmations; --watch live-refreshes the TUI file list.\n--expand (-x) shows object keys / array items inline in the metadata panel.\n",
+        "ime {} — read, write, and wipe metadata in PNG, JPEG, and WebP files.\n\nUsage:\n  ime <file>                          Print all metadata as JSON to stdout (use - for stdin)\n  ime <dir> [--recursive]             Print {{\"<path>\": <metadata>}} for every image in the directory\n  ime <file|dir> --set <JSON>         Merge a JSON object into the metadata (repeatable)\n  ime <file|dir> --wipe               Remove all metadata\n  ime <file|dir> --set <JSON> --dry-run  Print the would-be result without writing anything\n  ime <file> --set <JSON> -o <path>   Write the result to <path> instead (use - for stdout)\n  ime [--tui] [<path>]                Open the interactive TUI (default directory: current)\n  ime --help                          Print this help and exit\n  ime --version                       Print the version number and exit\n\n<JSON> is inline JSON5, - (read the payload from stdin), or @<path> (read it from a file).\n--set and --wipe are mutually exclusive; --output works on a single file only.\nWith stdin input and no --output, write results go to stdout.\n--power skips TUI confirmations; --watch live-refreshes the TUI file list.\n--expand (-x) shows object keys / array items inline in the metadata panel.\nReads accept --select <path,...> (dotted paths to keep), --no-exif, --no-custom,\nand --truncate <chars> (cut long strings) to shrink the printed JSON.\n",
         env!("CARGO_PKG_VERSION")
     );
     write::write_stdout(text.as_bytes())
