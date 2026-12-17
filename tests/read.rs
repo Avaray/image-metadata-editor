@@ -191,6 +191,53 @@ fn projection_flags_reject_writes_and_bad_values() {
 }
 
 #[test]
+fn info_prints_file_facts() {
+    let png = stdout_json(Command::cargo_bin("ime").unwrap().arg(fixture("photo.png")).arg("--info").assert());
+    assert_eq!(png["format"], "png");
+    assert_eq!(png["size_bytes"], 652);
+    assert_eq!(png["width"], 1);
+    assert_eq!(png["height"], 1);
+    assert_eq!(png["has_exif"], true);
+    assert_eq!(png["exif_tag_count"], 18);
+    assert_eq!(png["has_custom"], true);
+    assert_eq!(png["custom_key_count"], 1);
+    assert_eq!(png["unknown_tag_count"], 0);
+    assert!(png["path"].as_str().unwrap().ends_with("photo.png"));
+
+    let bare = stdout_json(Command::cargo_bin("ime").unwrap().arg(fixture("bare.png")).arg("--info").assert());
+    assert_eq!(bare["has_exif"], false);
+    assert_eq!(bare["exif_tag_count"], 0);
+    assert_eq!(bare["has_custom"], false);
+    assert_eq!(bare["custom_key_count"], 0);
+
+    // The JPEG/WebP fixtures carry no frame header with dimensions in the
+    // JPEG case, so width/height must be null there rather than invented.
+    let jpeg = stdout_json(Command::cargo_bin("ime").unwrap().arg(fixture("photo.jpg")).arg("--info").assert());
+    assert_eq!(jpeg["format"], "jpeg");
+    assert_eq!(jpeg["width"], Value::Null);
+    assert_eq!(jpeg["height"], Value::Null);
+    let webp = stdout_json(Command::cargo_bin("ime").unwrap().arg(fixture("photo.webp")).arg("--info").assert());
+    assert_eq!(webp["format"], "webp");
+    assert_eq!(webp["width"], 1);
+}
+
+#[test]
+fn info_rejects_conflicts_and_directories() {
+    for args in [vec!["--info", "--wipe"], vec!["--info", "--set", "{}"], vec!["--info", "--no-exif"], vec!["--info", "--recursive"]] {
+        let mut cmd = Command::cargo_bin("ime").unwrap();
+        cmd.arg(fixture("photo.png"));
+        for arg in &args {
+            cmd.arg(arg);
+        }
+        cmd.assert().failure().code(2);
+    }
+    // A directory has no single file to describe.
+    Command::cargo_bin("ime").unwrap().arg(fixtures_dir()).arg("--info").assert().failure().code(2);
+    // Bare --info is a usage error, never a TUI launch.
+    Command::cargo_bin("ime").unwrap().arg("--info").assert().failure().code(2).stderr(predicate::str::contains("missing <file> argument"));
+}
+
+#[test]
 fn rejects_non_image_file() {
     run_read(&fixture("not_an_image.txt")).failure().code(1).stdout(predicate::str::is_empty()).stderr(predicate::str::contains("unsupported image format"));
 }

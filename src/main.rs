@@ -63,6 +63,7 @@ fn run() -> Result<(), Error> {
     let mut diff = false;
     let mut validate = false;
     let mut list_tags = false;
+    let mut info = false;
     let mut select: Vec<String> = Vec::new();
     let mut no_exif = false;
     let mut no_custom = false;
@@ -97,6 +98,7 @@ fn run() -> Result<(), Error> {
             lexopt::Arg::Long("diff") => diff = true,
             lexopt::Arg::Long("validate") => validate = true,
             lexopt::Arg::Long("list-tags") => list_tags = true,
+            lexopt::Arg::Long("info") => info = true,
             lexopt::Arg::Long("select") => {
                 let value = parser.value().map_err(|_| Error::usage("--select requires a comma-separated path list"))?;
                 for part in value.to_string_lossy().split(',') {
@@ -182,6 +184,26 @@ fn run() -> Result<(), Error> {
             return Err(Error::usage("--select, --no-exif, --no-custom, and --truncate cannot be used with --list-tags"));
         }
     }
+    if info {
+        if writing {
+            return Err(Error::usage("--info cannot be used with --set or --wipe"));
+        }
+        if tui {
+            return Err(Error::usage("--info cannot be used with --tui"));
+        }
+        if list_tags {
+            return Err(Error::usage("--info cannot be used with --list-tags"));
+        }
+        if report.is_some() {
+            return Err(Error::usage("--info cannot be used with --report"));
+        }
+        if projection.active() {
+            return Err(Error::usage("--info cannot be combined with --select, --no-exif, --no-custom, or --truncate"));
+        }
+        if recursive {
+            return Err(Error::usage("--info cannot be used with --recursive"));
+        }
+    }
     if report.as_deref().is_some_and(|path| path.as_os_str() == "-") {
         return Err(Error::usage("--report requires a file path ('-' is not supported)"));
     }
@@ -207,7 +229,7 @@ fn run() -> Result<(), Error> {
         return print_json(&serde_json::json!({"tags": exif_tags::catalog()}));
     }
     let Some(file) = file else {
-        if writing || output.is_some() || dry_run || recursive || report.is_some() {
+        if writing || output.is_some() || dry_run || recursive || report.is_some() || info {
             return Err(Error::usage("missing <file> argument"));
         }
         // Bare launch (optionally with --tui/--power/--watch/--expand): TUI in the
@@ -236,6 +258,17 @@ fn run() -> Result<(), Error> {
     }
     if stdin_image && sets.iter().any(|set| set.as_os_str() == "-") {
         return Err(Error::usage("stdin cannot serve both <file> and --set at once"));
+    }
+    if info {
+        if stdin_image {
+            let bytes = read_input(&file)?;
+            return print_info("<stdin>", &bytes);
+        }
+        if matches!(std::fs::metadata(&file), Ok(kind) if kind.is_dir()) {
+            return Err(Error::usage("--info cannot be used with a directory"));
+        }
+        let bytes = read_input(&file)?;
+        return print_info(&file.display().to_string(), &bytes);
     }
 
     // Resolve `--set` sources (inline, `-`/stdin, `@<path>`/file), then
@@ -752,6 +785,27 @@ fn batch_write(entries: &[batch::Entry], op: &BatchOp, report: Option<&std::path
     Ok(())
 }
 
+/// Print the `--info` document: file facts (format, size, dimensions from
+/// the header) plus metadata presence counts, without dumping the tags.
+fn print_info(path: &str, bytes: &[u8]) -> Result<(), Error> {
+    let detected = format::detect(bytes).ok_or_else(|| Error::runtime(format!("unsupported image format in '{path}': expected PNG, JPEG, or WebP (detected by magic bytes)")))?;
+    let metadata = meta::read_metadata(bytes, detected)?;
+    let dimensions = format::dimensions(bytes, detected);
+    let custom_key_count = metadata.custom.as_ref().map_or(0, |custom| custom.len());
+    print_json(&serde_json::json!({
+        "path": path,
+        "format": detected.name(),
+        "size_bytes": bytes.len(),
+        "width": dimensions.map(|(width, _)| width),
+        "height": dimensions.map(|(_, height)| height),
+        "has_exif": metadata.has_exif,
+        "exif_tag_count": metadata.exif.len(),
+        "has_custom": custom_key_count > 0,
+        "custom_key_count": custom_key_count,
+        "unknown_tag_count": metadata.unknown_tags,
+    }))
+}
+
 fn read_batch_file(path: &std::path::Path) -> Result<serde_json::Value, Error> {
     let bytes = std::fs::read(path).map_err(|err| Error::runtime(format!("cannot read file: {err}")))?;
     let detected = format::detect(&bytes).ok_or_else(|| Error::runtime("unsupported image format: expected PNG, JPEG, or WebP (detected by magic bytes)"))?;
@@ -831,7 +885,7 @@ fn read_input(path: &std::path::Path) -> Result<Vec<u8>, Error> {
 
 fn print_help() -> Result<(), Error> {
     let text = format!(
-        "ime {} — read, write, and wipe metadata in PNG, JPEG, and WebP files.\n\nUsage:\n  ime <file>                          Print all metadata as JSON to stdout (use - for stdin)\n  ime <dir> [--recursive]             Print {{\"<path>\": <metadata>}} for every image in the directory\n  ime <file|dir> --set <JSON>         Merge a JSON object into the metadata (repeatable)\n  ime <file|dir> --wipe               Remove all metadata\n  ime <file|dir> --set <JSON> --dry-run  Print the would-be result without writing anything\n  ime <file> --set <JSON> -o <path>   Write the result to <path> instead (use - for stdout)\n  ime [--tui] [<path>]                Open the interactive TUI (default directory: current)\n  ime --help                          Print this help and exit\n  ime --version                       Print the version number and exit\n\n<JSON> is inline JSON5, - (read the payload from stdin), or @<path> (read it from a file).\n--set and --wipe are mutually exclusive; --output works on a single file only.\nWith stdin input and no --output, write results go to stdout.\n--power skips TUI confirmations; --watch live-refreshes the TUI file list.\n--expand (-x) shows object keys / array items inline in the metadata panel.\nReads accept --select <path,...> (dotted paths to keep), --no-exif, --no-custom,\nand --truncate <chars> (cut long strings) to shrink the printed JSON.\n",
+        "ime {} — read, write, and wipe metadata in PNG, JPEG, and WebP files.\n\nUsage:\n  ime <file>                          Print all metadata as JSON to stdout (use - for stdin)\n  ime <file> --info                   Print file facts (format, size, dimensions, tag counts)\n  ime <dir> [--recursive]             Print {{\"<path>\": <metadata>}} for every image in the directory\n  ime <file|dir> --set <JSON>         Merge a JSON object into the metadata (repeatable)\n  ime <file|dir> --wipe               Remove all metadata\n  ime <file|dir> --set <JSON> --dry-run  Print the would-be result without writing anything\n  ime <file> --set <JSON> -o <path>   Write the result to <path> instead (use - for stdout)\n  ime [--tui] [<path>]                Open the interactive TUI (default directory: current)\n  ime --help                          Print this help and exit\n  ime --version                       Print the version number and exit\n\n<JSON> is inline JSON5, - (read the payload from stdin), or @<path> (read it from a file).\n--set and --wipe are mutually exclusive; --output works on a single file only.\nWith stdin input and no --output, write results go to stdout.\n--power skips TUI confirmations; --watch live-refreshes the TUI file list.\n--expand (-x) shows object keys / array items inline in the metadata panel.\nReads accept --select <path,...> (dotted paths to keep), --no-exif, --no-custom,\nand --truncate <chars> (cut long strings) to shrink the printed JSON.\n",
         env!("CARGO_PKG_VERSION")
     );
     write::write_stdout(text.as_bytes())
