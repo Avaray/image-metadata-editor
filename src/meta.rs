@@ -7,8 +7,8 @@ use crate::error::Error;
 use crate::format::ImageFormat;
 use crate::png;
 
-/// EXIF tag code of `UserComment`, the on-disk carrier of JPEG/WebP's
-/// `custom.UserComment`. It never appears under `exif` in output.
+/// EXIF tag code of `UserComment`, the on-disk carrier of `custom.UserComment`
+/// on every format. It never appears under `exif` in output.
 const USER_COMMENT_CODE: u16 = 0x9286;
 
 /// Character-code prefix of a `UserComment` payload holding JSON (`06-data-schemas.md`).
@@ -31,6 +31,10 @@ pub struct Metadata {
     pub custom: Option<Map<String, Value>>,
     pub codes: std::collections::HashMap<String, (u16, ExifTagGroup)>,
     pub has_exif: bool,
+    /// The raw `UserComment` payload exactly as stored (character-code
+    /// prefix included), so a rewrite can re-add the tag byte-for-byte when
+    /// the user did not change it.
+    pub user_comment_raw: Option<Vec<u8>>,
 }
 
 impl Metadata {
@@ -110,12 +114,10 @@ fn read_metadata_impl(bytes: &[u8], format: ImageFormat, traverse_output: bool) 
                 continue;
             }
             if code == USER_COMMENT_CODE && group == ExifTagGroup::EXIF {
-                if format != ImageFormat::Png {
-                    match entry.value() {
-                        EntryValue::Undefined(payload) => user_comment = Some(payload.clone()),
-                        EntryValue::Text(text) => user_comment = Some(text.as_bytes().to_vec()),
-                        _ => {}
-                    }
+                match entry.value() {
+                    EntryValue::Undefined(payload) => user_comment = Some(payload.clone()),
+                    EntryValue::Text(text) => user_comment = Some(text.as_bytes().to_vec()),
+                    _ => {}
                 }
                 continue;
             }
@@ -132,7 +134,7 @@ fn read_metadata_impl(bytes: &[u8], format: ImageFormat, traverse_output: bool) 
     }
 
     let mut custom = match format {
-        ImageFormat::Png => read_png_custom(chunks.as_deref().unwrap_or(&[])),
+        ImageFormat::Png => read_png_custom(chunks.as_deref().unwrap_or(&[]), user_comment.as_deref()),
         ImageFormat::Jpeg | ImageFormat::Webp => user_comment.as_deref().and_then(decode_user_comment),
     };
 
@@ -147,7 +149,7 @@ fn read_metadata_impl(bytes: &[u8], format: ImageFormat, traverse_output: bool) 
         }
     }
 
-    Ok(Metadata { exif, custom, codes, has_exif })
+    Ok(Metadata { exif, custom, codes, has_exif, user_comment_raw: user_comment })
 }
 
 /// The canonical variant name of a `little_exif` tag (e.g. `Make`, `GPSLatitude`).
@@ -215,17 +217,21 @@ fn number_or_string(n: f64) -> Value {
 /// Read the `custom` section from PNG text chunks: every `tEXt`/`zTXt`/`iTXt`
 /// chunk becomes `PngText.<keyword>` with its raw text. JSON embedding happens
 /// in the shared traversal pass; duplicate keywords resolve last-wins.
-fn read_png_custom(chunks: &[png::Chunk]) -> Option<Map<String, Value>> {
+fn read_png_custom(chunks: &[png::Chunk], user_comment: Option<&[u8]>) -> Option<Map<String, Value>> {
+    let mut custom = Map::new();
     let mut texts = Map::new();
     for chunk in png::text_chunks(chunks) {
         texts.insert(chunk.keyword, Value::String(chunk.text));
     }
-    if texts.is_empty() {
-        return None;
+    if !texts.is_empty() {
+        custom.insert("PngText".to_string(), Value::Object(texts));
     }
-    let mut custom = Map::new();
-    custom.insert("PngText".to_string(), Value::Object(texts));
-    Some(custom)
+    // A PNG can also carry the EXIF UserComment tag (e.g. produced by a
+    // format converter); surface it beside PngText, exactly like JPEG/WebP.
+    if let Some(uc) = user_comment.and_then(decode_user_comment) {
+        custom.extend(uc);
+    }
+    if custom.is_empty() { None } else { Some(custom) }
 }
 
 /// Read `custom.UserComment` from a JPEG/WebP `UserComment` payload: the raw

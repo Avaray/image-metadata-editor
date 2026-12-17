@@ -73,6 +73,23 @@ pub fn apply_set(source: &[u8], format: ImageFormat, payloads: &[merge::SetPaylo
     let mut result = source.to_vec();
     match format {
         ImageFormat::Png => {
+            // The encoder drops UserComment on a PNG rewrite, so whenever
+            // EXIF is rewritten the tag is re-added explicitly: from the
+            // merged custom value when the user changed it, otherwise from
+            // its raw on-disk payload. Converted payloads (workflows and
+            // other configs) therefore survive unrelated edits intact and
+            // are only removed by explicitly clearing/deleting `custom`.
+            let rewriting = !sets.is_empty() || !deletes.is_empty();
+            let current_uc = current.custom.as_ref().and_then(|custom| custom.get("UserComment"));
+            let merged_uc = merged_custom.as_ref().and_then(|custom| custom.get("UserComment"));
+            if merged_uc != current_uc {
+                match merged_uc {
+                    Some(value) => sets.push(ExifTag::UserComment(user_comment_payload(value)?)),
+                    None => deletes.push((USER_COMMENT_CODE, ExifTagGroup::EXIF)),
+                }
+            } else if rewriting && let Some(raw) = &current.user_comment_raw {
+                sets.push(ExifTag::UserComment(raw.clone()));
+            }
             if !sets.is_empty() || !deletes.is_empty() {
                 run_little_exif(&mut result, format, sets, deletes, current.has_exif)?;
             }
@@ -116,13 +133,14 @@ fn build_tag(name: &str, value: &Value) -> Result<ExifTag, Error> {
 }
 
 /// Rewrite the PNG text-chunk set from the merged `custom` section (which
-/// may only hold `PngText`), or drop every text chunk when it is empty.
+/// may hold `PngText` and `UserComment`; the latter is synced through the
+/// EXIF tag by the caller), or drop every text chunk when it is empty.
 fn apply_png_custom(result: &[u8], merged: Option<&Map<String, Value>>) -> Result<Vec<u8>, Error> {
     let mut desired: Vec<(String, String)> = Vec::new();
     if let Some(custom) = merged {
         for key in custom.keys() {
-            if key != "PngText" {
-                return Err(Error::runtime(format!("unknown custom key '{key}' for PNG files (only 'PngText' is supported)")));
+            if key != "PngText" && key != "UserComment" {
+                return Err(Error::runtime(format!("unknown custom key '{key}' for PNG files (only 'PngText' and 'UserComment' are supported)")));
             }
         }
         if let Some(png_text) = custom.get("PngText") {
@@ -166,6 +184,14 @@ fn apply_jpeg_custom(sets: &mut Vec<ExifTag>, deletes: &mut Vec<(u16, ExifTagGro
         deletes.push((USER_COMMENT_CODE, ExifTagGroup::EXIF));
         return Ok(());
     };
+    sets.push(ExifTag::UserComment(user_comment_payload(value)?));
+    Ok(())
+}
+
+/// Serialize a `custom.UserComment` value to its on-disk payload: plain
+/// strings as-is (ASCII only), structured values as canonical JSON,
+/// ASCII-escaped; either way behind the standard character-code prefix.
+fn user_comment_payload(value: &Value) -> Result<Vec<u8>, Error> {
     let text = match value {
         Value::String(text) => {
             if !text.is_ascii() {
@@ -180,8 +206,7 @@ fn apply_jpeg_custom(sets: &mut Vec<ExifTag>, deletes: &mut Vec<(u16, ExifTagGro
     };
     let mut payload = Vec::from(USER_COMMENT_ASCII_PREFIX);
     payload.extend_from_slice(text.as_bytes());
-    sets.push(ExifTag::UserComment(payload));
-    Ok(())
+    Ok(payload)
 }
 
 /// Apply tag sets/deletes through `little_exif`, preserving every tag that is

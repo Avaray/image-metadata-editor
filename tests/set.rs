@@ -125,7 +125,7 @@ fn set_rejects_unknown_exif_tags_and_usercomment() {
 
 #[test]
 fn set_rejects_wrong_custom_keys_and_values() {
-    for (name, payload) in [("photo.png", r#"{"custom": {"UserComment": "x"}}"#), ("photo.jpg", r#"{"custom": {"PngText": {"a": 1}}}"#), ("photo.webp", r#"{"custom": {"PngText": {"a": 1}}}"#), ("photo.png", r#"{"custom": {"PngText": "not-an-object"}}"#), ("photo.png", r#"{"custom": {"PngText": {"Raw profile type exif": "x"}}}"#), ("photo.jpg", r#"{"custom": {"UserComment": "zażółć"}}"#)] {
+    for (name, payload) in [("photo.jpg", r#"{"custom": {"PngText": {"a": 1}}}"#), ("photo.webp", r#"{"custom": {"PngText": {"a": 1}}}"#), ("photo.png", r#"{"custom": {"PngText": "not-an-object"}}"#), ("photo.png", r#"{"custom": {"PngText": {"Raw profile type exif": "x"}}}"#), ("photo.jpg", r#"{"custom": {"UserComment": "zażółć"}}"#)] {
         let (dir, path) = work_copy(name);
         let before = std::fs::read(&path).unwrap();
         run_ime().arg(&path).arg("--set").arg(payload).assert().failure().code(1).stdout(predicate::str::is_empty());
@@ -255,6 +255,95 @@ fn output_through_symlink_modifies_target_and_keeps_link() {
     run_ime().arg(&real).arg("--set").arg(r#"{"exif": {"Make": "OutLink"}}"#).arg("--output").arg(&link).assert().success();
     assert!(link.is_symlink(), "the symlink itself must survive the write");
     assert_eq!(read_json(&real)["exif"]["Make"], Value::String("OutLink".to_string()));
+}
+
+fn test_crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &byte in data {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
+        }
+    }
+    !crc
+}
+
+fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(kind);
+    out.extend_from_slice(data);
+    let mut crc_input = kind.to_vec();
+    crc_input.extend_from_slice(data);
+    out.extend_from_slice(&test_crc32(&crc_input).to_be_bytes());
+    out
+}
+
+/// A PNG carrying photo.jpg's EXIF (including its UserComment JSON payload)
+/// as an eXIf chunk, as produced by a format converter.
+fn png_with_jpeg_exif() -> (tempfile::TempDir, std::path::PathBuf) {
+    let jpg = std::fs::read(fixture("photo.jpg")).unwrap();
+    assert_eq!(&jpg[6..12], b"Exif\0\0");
+    let seg_len = u16::from_be_bytes([jpg[4], jpg[5]]) as usize;
+    let tiff = &jpg[12..4 + seg_len];
+    let bare = std::fs::read(fixture("bare.png")).unwrap();
+    let mut out = bare[..8].to_vec();
+    let mut pos = 8;
+    let mut inserted = false;
+    while pos + 8 <= bare.len() {
+        let len = u32::from_be_bytes([bare[pos], bare[pos + 1], bare[pos + 2], bare[pos + 3]]) as usize;
+        let kind: &[u8; 4] = bare[pos + 4..pos + 8].try_into().unwrap();
+        if kind == b"IDAT" && !inserted {
+            out.extend(png_chunk(b"eXIf", tiff));
+            inserted = true;
+        }
+        out.extend(png_chunk(kind, &bare[pos + 8..pos + 8 + len]));
+        pos += 12 + len;
+        if kind == b"IEND" {
+            break;
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("converted.png");
+    std::fs::write(&path, &out).unwrap();
+    (dir, path)
+}
+
+#[test]
+fn png_user_comment_surfaces_and_survives_unrelated_edits() {
+    let stage1 = json!({"nested": {"a": [1, 2], "s": "x"}, "project": "stage1", "rating": 5});
+
+    // Read: visible under custom, never under exif.
+    let (_dir, path) = png_with_jpeg_exif();
+    let value = read_json(&path);
+    assert_eq!(value["custom"]["UserComment"], stage1);
+    assert!(value["exif"].as_object().unwrap().get("UserComment").is_none());
+
+    // An unrelated exif edit must not destroy the payload.
+    let (_dir, path) = png_with_jpeg_exif();
+    run_ime().arg(&path).arg("--set").arg(r#"{"exif": {"Make": "KeepUc"}}"#).assert().success();
+    let value = read_json(&path);
+    assert_eq!(value["exif"]["Make"], json!("KeepUc"));
+    assert_eq!(value["custom"]["UserComment"], stage1);
+
+    // Clearing exif keeps it (it lives under custom now).
+    let (_dir, path) = png_with_jpeg_exif();
+    run_ime().arg(&path).arg("--set").arg(r#"{"exif": null}"#).assert().success();
+    let value = read_json(&path);
+    assert!(value.get("exif").is_none());
+    assert_eq!(value["custom"]["UserComment"], stage1);
+
+    // Clearing custom removes it.
+    let (_dir, path) = png_with_jpeg_exif();
+    run_ime().arg(&path).arg("--set").arg(r#"{"custom": null}"#).assert().success();
+    let value = read_json(&path);
+    assert!(value.get("custom").is_none());
+    assert_eq!(value["exif"]["Make"], json!("TestMake"));
+
+    // Setting a new UserComment deep-merges into the existing payload.
+    let (_dir, path) = png_with_jpeg_exif();
+    run_ime().arg(&path).arg("--set").arg(r#"{"custom": {"UserComment": {"new": 1}}}"#).assert().success();
+    assert_eq!(read_json(&path)["custom"]["UserComment"], json!({"nested": {"a": [1, 2], "s": "x"}, "new": 1, "project": "stage1", "rating": 5}));
 }
 
 #[test]
