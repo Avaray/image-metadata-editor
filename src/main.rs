@@ -21,6 +21,7 @@ enum Operation {
     Read,
     Set(Vec<merge::SetPayload>),
     Wipe,
+    Validate(Vec<merge::SetPayload>),
 }
 
 enum Output {
@@ -60,6 +61,7 @@ fn run() -> Result<(), Error> {
     let mut output: Option<std::path::PathBuf> = None;
     let mut dry_run = false;
     let mut diff = false;
+    let mut validate = false;
     let mut list_tags = false;
     let mut report: Option<std::path::PathBuf> = None;
     let mut recursive = false;
@@ -89,6 +91,7 @@ fn run() -> Result<(), Error> {
             }
             lexopt::Arg::Long("dry-run") => dry_run = true,
             lexopt::Arg::Long("diff") => diff = true,
+            lexopt::Arg::Long("validate") => validate = true,
             lexopt::Arg::Long("list-tags") => list_tags = true,
             lexopt::Arg::Long("report") => {
                 let value = parser.value().map_err(|_| Error::usage("--report requires a path argument"))?;
@@ -126,6 +129,23 @@ fn run() -> Result<(), Error> {
     }
     if diff && output.is_some() {
         return Err(Error::usage("--diff and --output are mutually exclusive"));
+    }
+    if validate {
+        if sets.is_empty() {
+            return Err(Error::usage("--validate requires --set"));
+        }
+        if wipe {
+            return Err(Error::usage("--validate cannot be combined with --wipe"));
+        }
+        if output.is_some() {
+            return Err(Error::usage("--validate and --output are mutually exclusive"));
+        }
+        if dry_run {
+            return Err(Error::usage("--validate and --dry-run are mutually exclusive"));
+        }
+        if diff {
+            return Err(Error::usage("--validate and --diff are mutually exclusive"));
+        }
     }
     if dry_run && output.is_some() {
         return Err(Error::usage("--dry-run and --output are mutually exclusive"));
@@ -193,7 +213,9 @@ fn run() -> Result<(), Error> {
         payloads.push(merge::parse_set_payload(&resolve_payload(set)?)?);
     }
 
-    let operation = if wipe {
+    let operation = if validate {
+        Operation::Validate(payloads)
+    } else if wipe {
         Operation::Wipe
     } else if payloads.is_empty() {
         Operation::Read
@@ -242,6 +264,11 @@ fn run_single(display: &str, in_place: Option<&std::path::Path>, bytes: &[u8], o
                 finish_write(in_place, output, bytes, outcome, detected)?;
             }
             Ok(summary)
+        }
+        Operation::Validate(payloads) => {
+            let (valid, diagnostics) = validate_bytes(bytes, detected, &payloads)?;
+            print_json(&serde_json::json!({"valid": valid, "diagnostics": diagnostics}))?;
+            if valid { Ok((false, 0)) } else { Err(Error::runtime("validation failed")) }
         }
         Operation::Wipe => {
             let outcome = write::apply_wipe(bytes, detected)?;
@@ -380,6 +407,42 @@ fn diff_metadata(before: &serde_json::Value, after: &serde_json::Value) -> serde
     serde_json::Value::Object(result)
 }
 
+/// Validate `--set` payloads against a file without writing: collect a
+/// diagnostic per offending EXIF tag (unknown name, wrong value type or
+/// count), and — when every tag is fine — one generic diagnostic if the
+/// full apply/verify would fail (e.g. a bad custom key for the format).
+fn validate_bytes(bytes: &[u8], detected: format::ImageFormat, payloads: &[merge::SetPayload]) -> Result<(bool, Vec<serde_json::Value>), Error> {
+    let current = meta::read_metadata(bytes, detected)?;
+    let mut merged_exif = current.exif.clone();
+    for payload in payloads {
+        match &payload.exif {
+            None => {}
+            Some(merge::SetSection::Clear) => merged_exif.clear(),
+            Some(merge::SetSection::Merge(map)) => merge::deep_merge(&mut merged_exif, map),
+        }
+    }
+    let mut diagnostics: Vec<serde_json::Value> = Vec::new();
+    for (key, value) in &merged_exif {
+        if current.exif.get(key) == Some(value) {
+            continue;
+        }
+        if let Err(err) = write::build_tag(key, value) {
+            diagnostics.push(serde_json::json!({"tag": key, "message": err.to_string()}));
+        }
+    }
+    if diagnostics.is_empty() {
+        match write::apply_set(bytes, detected, payloads) {
+            Ok(outcome) => {
+                if let Err(err) = write::verify(bytes, &outcome.bytes, detected) {
+                    diagnostics.push(serde_json::json!({"tag": null, "message": err.to_string()}));
+                }
+            }
+            Err(err) => diagnostics.push(serde_json::json!({"tag": null, "message": err.to_string()})),
+        }
+    }
+    Ok((diagnostics.is_empty(), diagnostics))
+}
+
 /// Report EXIF tags the encoder does not recognize and therefore dropped.
 /// Warnings go to stderr so stdout stays pure JSON or image bytes.
 fn warn_dropped_unknown(count: usize) {
@@ -392,6 +455,7 @@ fn run_batch(dir: &std::path::Path, recursive: bool, operation: Operation, dry_r
     let entries = batch::collect(dir, recursive);
     match operation {
         Operation::Read => batch_read(&entries, report),
+        Operation::Validate(payloads) => batch_validate(&entries, &payloads, report),
         Operation::Set(payloads) => {
             let op = BatchOp::Set(&payloads);
             if dry_run || diff { batch_dry_run(&entries, &op, diff, report) } else { batch_write(&entries, &op, report) }
@@ -445,6 +509,55 @@ fn batch_read(entries: &[batch::Entry], report: Option<&std::path::Path>) -> Res
 
 /// A batch `--dry-run` prints the same aggregated shape a batch read would,
 /// holding every file's would-be result; nothing is written to disk.
+fn batch_validate(entries: &[batch::Entry], payloads: &[merge::SetPayload], report: Option<&std::path::Path>) -> Result<(), Error> {
+    let mut aggregated = serde_json::Map::new();
+    let mut collected: Vec<ReportEntry> = Vec::new();
+    let mut errors = 0u32;
+    for entry in entries {
+        match entry {
+            batch::Entry::Failed { path, message } => {
+                eprintln!("ERROR {path}: {message}");
+                collected.push(ReportEntry { path: path.clone(), status: "error", changed: false, unknown_tags: 0, error: Some(message.clone()) });
+                errors += 1;
+            }
+            batch::Entry::Work { path } => {
+                let display = path.display().to_string();
+                let outcome = std::fs::read(path).map_err(|err| Error::runtime(format!("cannot read file: {err}"))).and_then(|bytes| {
+                    let detected = format::detect(&bytes).ok_or_else(|| Error::runtime("unsupported image format: expected PNG, JPEG, or WebP (detected by magic bytes)"))?;
+                    validate_bytes(&bytes, detected, payloads)
+                });
+                match outcome {
+                    Ok((valid, diagnostics)) => {
+                        if valid {
+                            collected.push(ReportEntry { path: display.clone(), status: "ok", changed: false, unknown_tags: 0, error: None });
+                        } else {
+                            eprintln!("ERROR {display}: validation failed");
+                            let messages: Vec<String> = diagnostics.iter().filter_map(|d| d["message"].as_str().map(str::to_string)).collect();
+                            collected.push(ReportEntry { path: display.clone(), status: "error", changed: false, unknown_tags: 0, error: Some(messages.join("; ")) });
+                            errors += 1;
+                        }
+                        aggregated.insert(display, serde_json::json!({"valid": valid, "diagnostics": diagnostics}));
+                    }
+                    Err(err) => {
+                        eprintln!("ERROR {display}: {err}");
+                        collected.push(ReportEntry { path: display.clone(), status: "error", changed: false, unknown_tags: 0, error: Some(err.to_string()) });
+                        aggregated.insert(display, serde_json::json!({"valid": false, "diagnostics": [{"tag": null, "message": err.to_string()}]}));
+                        errors += 1;
+                    }
+                }
+            }
+        }
+    }
+    print_json(&serde_json::Value::Object(aggregated))?;
+    if let Some(report) = report {
+        write_report(report, &collected)?;
+    }
+    if errors > 0 {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
 fn batch_dry_run(entries: &[batch::Entry], op: &BatchOp, diff: bool, report: Option<&std::path::Path>) -> Result<(), Error> {
     let mut aggregated = serde_json::Map::new();
     let mut collected: Vec<ReportEntry> = Vec::new();

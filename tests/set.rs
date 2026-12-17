@@ -48,6 +48,27 @@ fn diff_shows_only_changes_and_writes_nothing() {
 }
 
 #[test]
+fn validate_reports_per_tag_diagnostics_without_writing() {
+    let (_dir, path) = work_copy("photo.jpg");
+    let before = std::fs::read(&path).unwrap();
+
+    let ok = stdout_json(run_ime().arg(&path).arg("--set").arg(r#"{"exif": {"Make": "Fine"}}"#).arg("--validate").assert().success().get_output());
+    assert_eq!(ok, json!({"valid": true, "diagnostics": []}));
+
+    let bad = run_ime().arg(&path).arg("--set").arg(r#"{"exif": {"Orientation": "sideways", "ExposureTime": "1/0", "NoSuchTagXYZ": 1}}"#).arg("--validate").assert().failure().code(1).get_output().clone();
+    let shown: Value = serde_json::from_slice(&bad.stdout).unwrap();
+    assert_eq!(shown["valid"], false);
+    let tagged: Vec<&str> = shown["diagnostics"].as_array().unwrap().iter().filter_map(|diagnostic| diagnostic["tag"].as_str()).collect();
+    assert!(tagged.contains(&"Orientation"), "{shown:?}");
+    assert!(tagged.contains(&"ExposureTime"), "{shown:?}");
+    assert!(tagged.contains(&"NoSuchTagXYZ"), "{shown:?}");
+    assert_eq!(std::fs::read(&path).unwrap(), before, "--validate must not write");
+
+    run_ime().arg(&path).arg("--validate").assert().failure().code(2);
+    run_ime().arg(&path).arg("--wipe").arg("--validate").assert().failure().code(2);
+}
+
+#[test]
 fn set_merges_leaving_others_untouched() {
     for name in photo_names() {
         let (_dir, path) = work_copy(name);

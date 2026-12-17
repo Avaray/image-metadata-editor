@@ -125,7 +125,7 @@ pub fn apply_wipe(source: &[u8], format: ImageFormat) -> Result<WriteOutcome, Er
     Ok(WriteOutcome { bytes: result, changed, unknown_tags: 0 })
 }
 
-fn build_tag(name: &str, value: &Value) -> Result<ExifTag, Error> {
+pub(crate) fn build_tag(name: &str, value: &Value) -> Result<ExifTag, Error> {
     if name == "UserComment" {
         return Err(Error::runtime("exif tag 'UserComment' is reserved for custom keys; put free-text notes under 'custom'"));
     }
