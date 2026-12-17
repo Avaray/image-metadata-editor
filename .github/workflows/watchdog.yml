@@ -1,0 +1,154 @@
+name: Release watchdog
+
+# Releases run from a draft (see release.yml). When a build job never
+# starts — GitHub cancels queued macOS jobs after roughly 15 minutes
+# when runners are scarce, so the job ends cancelled with no steps at
+# all — the draft stays incomplete and invisible. This watchdog runs
+# periodically and re-runs only the failed jobs of the release run
+# that owns the highest incomplete draft (`gh run rerun --failed`):
+# successful builds are not repeated, their artifacts persist, and
+# just the missing binaries get rebuilt and attached to the draft.
+# finalize-release publishes as soon as the asset set is complete.
+#
+# Bounds: re-runs are spaced at least 3 hours apart, at most 6
+# attempts per run, and the draft must be younger than 48 hours.
+# Past any bound the watchdog goes red and leaves the draft alone
+# for a human. A draft superseded by a higher version tag is deleted
+# instead of completed (the tag stays as a record of the attempt) —
+# the same rule finalize-release applies inline.
+#
+# Note: when RELEASE_TOKEN is set it is used for the API calls. The
+# token needs Actions read/write for the re-run (Contents read/write
+# covers the release calls); the workflow also grants actions: write
+# to the default token as a fallback.
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  # contents: write lets the default token delete superseded drafts;
+  # actions: write allows re-running failed jobs. With RELEASE_TOKEN
+  # set, the PAT's own grants apply instead.
+  contents: write
+  actions: write
+
+concurrency:
+  group: release-watchdog
+  cancel-in-progress: false
+
+jobs:
+  watchdog:
+    name: Complete pending draft releases
+    runs-on: ubuntu-latest
+    steps:
+      - name: Re-run failed jobs for the highest incomplete draft
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+          GH_REPO: ${{ github.repository }}
+          MAX_ATTEMPTS: "6"
+          MIN_ATTEMPT_SPACING_HOURS: "3"
+          MAX_DRAFT_AGE_HOURS: "48"
+        run: |
+          EXPECTED="ime-linux-amd64 ime-linux-arm64 ime-linux-armv7 ime-windows-amd64.exe ime-macos-amd64 ime-macos-arm64"
+
+          # Nothing to do while a release run is queued or in progress:
+          # it may still complete (or be superseded) on its own.
+          RUNS=$(gh run list --workflow release.yml --limit 5 --json databaseId,status,conclusion,attempt,headSha,createdAt,updatedAt || true)
+          if [ -z "$RUNS" ]; then
+            echo "::warning::could not list release runs; skipping this pass"
+            exit 0
+          fi
+          ACTIVE=$(echo "$RUNS" | jq -r '[.[] | select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "pending" or .status == "requested")] | length')
+          if [ "$ACTIVE" -gt 0 ]; then
+            echo "A release run is active; waiting for it to finish."
+            exit 0
+          fi
+
+          DRAFTS=$(gh release list --draft --limit 20 --json tagName,createdAt,isDraft --jq '[.[] | select(.isDraft)] | sort_by(.tagName | ltrimstr("v")) | .[].tagName' || true)
+          if [ -z "$DRAFTS" ]; then
+            echo "No draft releases pending."
+            exit 0
+          fi
+
+          # Highest strictly-semver tag currently on the remote.
+          HIGHEST_TAG=$(git ls-remote --tags "https://github.com/${{ github.repository }}.git" 'refs/tags/v*.*.*' | awk -F/ '{print $3}' | sed 's/^v//' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+
+          # Walk drafts from highest version down: delete superseded
+          # ones, then act on the first (highest) live draft only.
+          CURRENT=""
+          for TAG in $(echo "$DRAFTS" | sort -Vt. -r); do
+            VERSION="${TAG#v}"
+            if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+              echo "Skipping non-semver draft $TAG."
+              continue
+            fi
+            if [ -n "$HIGHEST_TAG" ] && [ "$HIGHEST_TAG" != "$VERSION" ] && [ "$(printf '%s\n%s\n' "$VERSION" "$HIGHEST_TAG" | sort -V | tail -n 1)" = "$HIGHEST_TAG" ]; then
+              echo "Draft $TAG is superseded by v$HIGHEST_TAG; deleting it (tag kept)."
+              gh release delete "$TAG" --yes || echo "::warning::could not delete superseded draft $TAG"
+              continue
+            fi
+            CURRENT="$TAG"
+            break
+          done
+
+          if [ -z "$CURRENT" ]; then
+            echo "No live draft releases after supersede cleanup."
+            exit 0
+          fi
+
+          VERSION="${CURRENT#v}"
+          CREATED_AT=$(gh release view "$CURRENT" --json createdAt --jq .createdAt || true)
+          ASSETS=$(gh release view "$CURRENT" --json assets --jq '.assets[].name' || true)
+          MISSING=""
+          for expected in $EXPECTED; do
+            echo "$ASSETS" | grep -qx "$expected" || MISSING="$MISSING $expected"
+          done
+          echo "Draft $CURRENT is missing:${MISSING:- nothing}"
+
+          # The run that owns this draft: its head SHA is the commit the
+          # tag points at. Matching on SHA avoids re-running some other
+          # version's failed jobs.
+          TAG_SHA=$(git ls-remote "https://github.com/${{ github.repository }}.git" "refs/tags/$CURRENT" | awk '{print $1}')
+          RUN_ID=$(echo "$RUNS" | jq -r --arg sha "$TAG_SHA" '[.[] | select(.headSha == $sha)] | first | .databaseId // empty')
+          if [ -z "$RUN_ID" ]; then
+            echo "::warning::no recent release run found for draft $CURRENT (SHA $TAG_SHA); skipping"
+            exit 0
+          fi
+          CONCLUSION=$(echo "$RUNS" | jq -r --argjson id "$RUN_ID" '.[] | select(.databaseId == $id) | .conclusion // .status')
+          ATTEMPT=$(echo "$RUNS" | jq -r --argjson id "$RUN_ID" '.[] | select(.databaseId == $id) | .attempt')
+
+          if [ "$CONCLUSION" = "success" ]; then
+            echo "Latest run for $CURRENT succeeded but the draft is incomplete (selective manual run?). Nothing to re-run; publish manually or re-dispatch the missing platforms."
+            exit 0
+          fi
+          if [ "$CONCLUSION" != "failure" ] && [ "$CONCLUSION" != "cancelled" ]; then
+            echo "Latest run for $CURRENT ended with '$CONCLUSION'; not re-running."
+            exit 0
+          fi
+
+          if [ "$ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
+            echo "::error::giving up on $CURRENT after $ATTEMPT attempts; draft left untouched for manual intervention"
+            exit 1
+          fi
+
+          NOW=$(date +%s)
+          CREATED_EPOCH=$(date -d "$CREATED_AT" +%s 2>/dev/null || echo "$NOW")
+          AGE_HOURS=$(( (NOW - CREATED_EPOCH) / 3600 ))
+          if [ "$AGE_HOURS" -ge "$MAX_DRAFT_AGE_HOURS" ]; then
+            echo "::error::giving up on $CURRENT: draft is ${AGE_HOURS}h old (limit ${MAX_DRAFT_AGE_HOURS}h); left untouched for manual intervention"
+            exit 1
+          fi
+
+          # Attempts are spaced: at least MIN_ATTEMPT_SPACING_HOURS must
+          # pass after the previous attempt ended before trying again.
+          LAST_UPDATED=$(echo "$RUNS" | jq -r --argjson id "$RUN_ID" '.[] | select(.databaseId == $id) | .updatedAt // .createdAt')
+          LAST_EPOCH=$(date -d "$LAST_UPDATED" +%s 2>/dev/null || echo "0")
+          SINCE_HOURS=$(( (NOW - LAST_EPOCH) / 3600 ))
+          if [ "$SINCE_HOURS" -lt "$MIN_ATTEMPT_SPACING_HOURS" ]; then
+            echo "Last attempt for $CURRENT ended ${SINCE_HOURS}h ago; next retry allowed after ${MIN_ATTEMPT_SPACING_HOURS}h. Skipping."
+            exit 0
+          fi
+
+          echo "Re-running failed jobs of run $RUN_ID (attempt $ATTEMPT of $MAX_ATTEMPTS, draft age ${AGE_HOURS}h, last attempt ${SINCE_HOURS}h ago, missing:${MISSING:- none})."
+          gh run rerun "$RUN_ID" --failed
