@@ -5,6 +5,10 @@ use serde_json::{Value, json};
 
 use common::{fixture, read_json, run_ime, work_copy};
 
+fn stdout_json(output: &std::process::Output) -> Value {
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
 fn photo_names() -> [&'static str; 3] {
     ["photo.png", "photo.jpg", "photo.webp"]
 }
@@ -23,6 +27,24 @@ fn custom_payload(name: &str, inner: &str) -> String {
 /// Full `--set` payload with an exif object and a format-appropriate custom object.
 fn set_payload(exif_inner: &str, name: &str, custom_inner: &str) -> String {
     ["{\"exif\": ", exif_inner, ", \"custom\": {\"", ck(name), "\": ", custom_inner, "}}"].concat()
+}
+
+#[test]
+fn diff_shows_only_changes_and_writes_nothing() {
+    let (_dir, path) = work_copy("photo.jpg");
+    let shown = stdout_json(run_ime().arg(&path).arg("--set").arg(r#"{"exif": {"Make": "DiffMake", "GPSLatitude": null}}"#).arg("--diff").assert().success().get_output());
+    assert_eq!(shown["changed"], true);
+    assert_eq!(shown["exif"]["Make"], json!({"from": "TestMake", "to": "DiffMake"}));
+    assert_eq!(shown["exif"]["GPSLatitude"]["to"], Value::Null);
+    assert_eq!(shown["exif"]["GPSLatitude"]["from"], json!(["52/1", "13/1", "0/1"]));
+    assert!(shown["exif"].get("Model").is_none(), "unchanged keys must not appear in a diff");
+    assert_eq!(read_json(&path)["exif"]["Make"], json!("TestMake"), "--diff must not write");
+
+    let noop = stdout_json(run_ime().arg(&path).arg("--set").arg(r#"{"exif": {"Make": "TestMake"}}"#).arg("--diff").assert().success().get_output());
+    assert_eq!(noop, json!({"changed": false}));
+
+    run_ime().arg(&path).arg("--diff").assert().failure().code(2);
+    run_ime().arg(&path).arg("--set").arg(r#"{"exif": {"Make": "X"}}"#).arg("--diff").arg("--output").arg("x.jpg").assert().failure().code(2);
 }
 
 #[test]

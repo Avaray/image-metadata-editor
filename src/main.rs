@@ -59,6 +59,7 @@ fn run() -> Result<(), Error> {
     let mut wipe = false;
     let mut output: Option<std::path::PathBuf> = None;
     let mut dry_run = false;
+    let mut diff = false;
     let mut report: Option<std::path::PathBuf> = None;
     let mut recursive = false;
     let mut tui = false;
@@ -86,6 +87,7 @@ fn run() -> Result<(), Error> {
                 output = Some(std::path::PathBuf::from(value));
             }
             lexopt::Arg::Long("dry-run") => dry_run = true,
+            lexopt::Arg::Long("diff") => diff = true,
             lexopt::Arg::Long("report") => {
                 let value = parser.value().map_err(|_| Error::usage("--report requires a path argument"))?;
                 report = Some(std::path::PathBuf::from(value));
@@ -116,6 +118,12 @@ fn run() -> Result<(), Error> {
     }
     if dry_run && !writing {
         return Err(Error::usage("--dry-run requires --set or --wipe"));
+    }
+    if diff && !writing {
+        return Err(Error::usage("--diff requires --set or --wipe"));
+    }
+    if diff && output.is_some() {
+        return Err(Error::usage("--diff and --output are mutually exclusive"));
     }
     if dry_run && output.is_some() {
         return Err(Error::usage("--dry-run and --output are mutually exclusive"));
@@ -192,21 +200,21 @@ fn run() -> Result<(), Error> {
 
     if stdin_image {
         let bytes = read_input(&file)?;
-        return run_single_reported("<stdin>", "<stdin>", None, &bytes, operation, output, dry_run, report.as_deref());
+        return run_single_reported("<stdin>", "<stdin>", None, &bytes, operation, output, dry_run, diff, report.as_deref());
     }
     let root = file.as_path();
     if matches!(std::fs::metadata(root), Ok(kind) if kind.is_dir()) {
         if !matches!(output, Output::InPlace) {
             return Err(Error::usage("--output cannot be used with a directory"));
         }
-        return run_batch(root, recursive, operation, dry_run, report.as_deref());
+        return run_batch(root, recursive, operation, dry_run, diff, report.as_deref());
     }
     let bytes = read_input(&file)?;
-    run_single_reported(&format!("'{}'", file.display()), &file.display().to_string(), Some(root), &bytes, operation, output, dry_run, report.as_deref())
+    run_single_reported(&format!("'{}'", file.display()), &file.display().to_string(), Some(root), &bytes, operation, output, dry_run, diff, report.as_deref())
 }
 
 /// Run one file and report `(changed, dropped_unknown_tags)` for `--report`.
-fn run_single(display: &str, in_place: Option<&std::path::Path>, bytes: &[u8], operation: Operation, output: Output, dry_run: bool) -> Result<(bool, usize), Error> {
+fn run_single(display: &str, in_place: Option<&std::path::Path>, bytes: &[u8], operation: Operation, output: Output, dry_run: bool, diff: bool) -> Result<(bool, usize), Error> {
     let detected = format::detect(bytes).ok_or_else(|| Error::runtime(format!("unsupported image format in {display}: expected PNG, JPEG, or WebP (detected by magic bytes)")))?;
     match operation {
         Operation::Read => {
@@ -217,8 +225,8 @@ fn run_single(display: &str, in_place: Option<&std::path::Path>, bytes: &[u8], o
         Operation::Set(payloads) => {
             let outcome = write::apply_set(bytes, detected, &payloads)?;
             let summary = (outcome.changed, outcome.unknown_tags);
-            if dry_run {
-                finish_dry_run(bytes, &outcome, detected)?;
+            if dry_run || diff {
+                finish_dry_run(bytes, &outcome, detected, diff)?;
             } else {
                 finish_write(in_place, output, bytes, outcome, detected)?;
             }
@@ -227,8 +235,8 @@ fn run_single(display: &str, in_place: Option<&std::path::Path>, bytes: &[u8], o
         Operation::Wipe => {
             let outcome = write::apply_wipe(bytes, detected)?;
             let summary = (outcome.changed, outcome.unknown_tags);
-            if dry_run {
-                finish_dry_run(bytes, &outcome, detected)?;
+            if dry_run || diff {
+                finish_dry_run(bytes, &outcome, detected, diff)?;
             } else {
                 finish_write(in_place, output, bytes, outcome, detected)?;
             }
@@ -240,8 +248,8 @@ fn run_single(display: &str, in_place: Option<&std::path::Path>, bytes: &[u8], o
 /// Run a single file and, when `--report` was requested, write a
 /// one-entry report document describing the outcome (also on failure,
 /// best-effort, before the original error propagates).
-fn run_single_reported(display: &str, report_path: &str, in_place: Option<&std::path::Path>, bytes: &[u8], operation: Operation, output: Output, dry_run: bool, report: Option<&std::path::Path>) -> Result<(), Error> {
-    match run_single(display, in_place, bytes, operation, output, dry_run) {
+fn run_single_reported(display: &str, report_path: &str, in_place: Option<&std::path::Path>, bytes: &[u8], operation: Operation, output: Output, dry_run: bool, diff: bool, report: Option<&std::path::Path>) -> Result<(), Error> {
+    match run_single(display, in_place, bytes, operation, output, dry_run, diff) {
         Ok((changed, unknown_tags)) => {
             if let Some(report) = report {
                 write_report(report, &[ReportEntry { path: report_path.to_string(), status: "ok", changed, unknown_tags, error: None }])?;
@@ -314,11 +322,51 @@ fn finish_write(in_place: Option<&std::path::Path>, output: Output, source: &[u8
 
 /// A `--dry-run` write: verify the in-memory result exactly like a real write
 /// would, then print the resulting metadata instead of writing anything.
-fn finish_dry_run(source: &[u8], outcome: &write::WriteOutcome, format: format::ImageFormat) -> Result<(), Error> {
+fn finish_dry_run(source: &[u8], outcome: &write::WriteOutcome, format: format::ImageFormat, diff: bool) -> Result<(), Error> {
     write::verify(source, &outcome.bytes, format)?;
     warn_dropped_unknown(outcome.unknown_tags);
     let metadata = meta::read_metadata(&outcome.bytes, format)?;
-    print_json(&metadata.to_value())
+    if diff {
+        let before = meta::read_metadata(source, format)?.to_value();
+        print_json(&diff_metadata(&before, &metadata.to_value()))
+    } else {
+        print_json(&metadata.to_value())
+    }
+}
+
+/// Compute the `--diff` document between two metadata values: for each
+/// section, only the keys whose values differ, as `{from, to}` pairs
+/// (`null` for an absent side). Sections without changes are omitted.
+fn diff_metadata(before: &serde_json::Value, after: &serde_json::Value) -> serde_json::Value {
+    let mut result = serde_json::Map::new();
+    let mut any = false;
+    for section in ["exif", "custom"] {
+        let before_map = before.get(section).and_then(serde_json::Value::as_object);
+        let after_map = after.get(section).and_then(serde_json::Value::as_object);
+        let mut keys: Vec<&String> = Vec::new();
+        if let Some(map) = before_map {
+            keys.extend(map.keys());
+        }
+        if let Some(map) = after_map {
+            keys.extend(map.keys());
+        }
+        keys.sort();
+        keys.dedup();
+        let mut changed = serde_json::Map::new();
+        for key in keys {
+            let from = before_map.and_then(|map| map.get(key));
+            let to = after_map.and_then(|map| map.get(key));
+            if from != to {
+                changed.insert(key.clone(), serde_json::json!({"from": from.cloned().unwrap_or(serde_json::Value::Null), "to": to.cloned().unwrap_or(serde_json::Value::Null)}));
+            }
+        }
+        if !changed.is_empty() {
+            any = true;
+            result.insert(section.to_string(), serde_json::Value::Object(changed));
+        }
+    }
+    result.insert("changed".to_string(), serde_json::Value::Bool(any));
+    serde_json::Value::Object(result)
 }
 
 /// Report EXIF tags the encoder does not recognize and therefore dropped.
@@ -329,17 +377,17 @@ fn warn_dropped_unknown(count: usize) {
     }
 }
 
-fn run_batch(dir: &std::path::Path, recursive: bool, operation: Operation, dry_run: bool, report: Option<&std::path::Path>) -> Result<(), Error> {
+fn run_batch(dir: &std::path::Path, recursive: bool, operation: Operation, dry_run: bool, diff: bool, report: Option<&std::path::Path>) -> Result<(), Error> {
     let entries = batch::collect(dir, recursive);
     match operation {
         Operation::Read => batch_read(&entries, report),
         Operation::Set(payloads) => {
             let op = BatchOp::Set(&payloads);
-            if dry_run { batch_dry_run(&entries, &op, report) } else { batch_write(&entries, &op, report) }
+            if dry_run || diff { batch_dry_run(&entries, &op, diff, report) } else { batch_write(&entries, &op, report) }
         }
         Operation::Wipe => {
             let op = BatchOp::Wipe;
-            if dry_run { batch_dry_run(&entries, &op, report) } else { batch_write(&entries, &op, report) }
+            if dry_run || diff { batch_dry_run(&entries, &op, diff, report) } else { batch_write(&entries, &op, report) }
         }
     }
 }
@@ -386,7 +434,7 @@ fn batch_read(entries: &[batch::Entry], report: Option<&std::path::Path>) -> Res
 
 /// A batch `--dry-run` prints the same aggregated shape a batch read would,
 /// holding every file's would-be result; nothing is written to disk.
-fn batch_dry_run(entries: &[batch::Entry], op: &BatchOp, report: Option<&std::path::Path>) -> Result<(), Error> {
+fn batch_dry_run(entries: &[batch::Entry], op: &BatchOp, diff: bool, report: Option<&std::path::Path>) -> Result<(), Error> {
     let mut aggregated = serde_json::Map::new();
     let mut collected: Vec<ReportEntry> = Vec::new();
     let mut errors = 0u32;
@@ -399,7 +447,7 @@ fn batch_dry_run(entries: &[batch::Entry], op: &BatchOp, report: Option<&std::pa
             }
             batch::Entry::Work { path } => {
                 let display = path.display().to_string();
-                match dry_run_batch_file(path, op) {
+                match dry_run_batch_file(path, op, diff) {
                     Ok((value, changed, unknown_tags)) => {
                         collected.push(ReportEntry { path: display.clone(), status: "ok", changed, unknown_tags, error: None });
                         aggregated.insert(display, value);
@@ -475,7 +523,7 @@ fn read_batch_file(path: &std::path::Path) -> Result<serde_json::Value, Error> {
     Ok(meta::read_metadata(&bytes, detected)?.to_value())
 }
 
-fn dry_run_batch_file(path: &std::path::Path, op: &BatchOp) -> Result<(serde_json::Value, bool, usize), Error> {
+fn dry_run_batch_file(path: &std::path::Path, op: &BatchOp, diff: bool) -> Result<(serde_json::Value, bool, usize), Error> {
     let bytes = std::fs::read(path).map_err(|err| Error::runtime(format!("cannot read file: {err}")))?;
     let detected = format::detect(&bytes).ok_or_else(|| Error::runtime("unsupported image format: expected PNG, JPEG, or WebP (detected by magic bytes)"))?;
     let outcome = match op {
@@ -487,7 +535,9 @@ fn dry_run_batch_file(path: &std::path::Path, op: &BatchOp) -> Result<(serde_jso
         eprintln!("warning: dropped {} unknown EXIF tag(s) in {}", outcome.unknown_tags, path.display());
     }
     let summary = (outcome.changed, outcome.unknown_tags);
-    Ok((meta::read_metadata(&outcome.bytes, detected)?.to_value(), summary.0, summary.1))
+    let after = meta::read_metadata(&outcome.bytes, detected)?.to_value();
+    let value = if diff { diff_metadata(&meta::read_metadata(&bytes, detected)?.to_value(), &after) } else { after };
+    Ok((value, summary.0, summary.1))
 }
 
 fn apply_batch_write(path: &std::path::Path, op: &BatchOp) -> Result<(bool, usize), Error> {
