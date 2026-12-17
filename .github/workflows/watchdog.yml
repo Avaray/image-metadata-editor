@@ -54,7 +54,7 @@ jobs:
 
           # Nothing to do while a release run is queued or in progress:
           # it may still complete (or be superseded) on its own.
-          RUNS=$(gh run list --workflow release.yml --limit 5 --json databaseId,status,conclusion,attempt,headSha,createdAt,updatedAt || true)
+          RUNS=$(gh run list --workflow release.yml --limit 5 --json databaseId,status,conclusion,headSha,createdAt,updatedAt || true)
           if [ -z "$RUNS" ]; then
             echo "::warning::could not list release runs; skipping this pass"
             exit 0
@@ -65,7 +65,7 @@ jobs:
             exit 0
           fi
 
-          DRAFTS=$(gh release list --draft --limit 20 --json tagName,createdAt,isDraft --jq '[.[] | select(.isDraft)] | sort_by(.tagName | ltrimstr("v")) | .[].tagName' || true)
+          DRAFTS=$(gh release list --limit 20 --json tagName,createdAt,isDraft --jq '[.[] | select(.isDraft)] | sort_by(.tagName | ltrimstr("v")) | .[].tagName' || true)
           if [ -z "$DRAFTS" ]; then
             echo "No draft releases pending."
             exit 0
@@ -116,7 +116,9 @@ jobs:
             exit 0
           fi
           CONCLUSION=$(echo "$RUNS" | jq -r --argjson id "$RUN_ID" '.[] | select(.databaseId == $id) | .conclusion // .status')
-          ATTEMPT=$(echo "$RUNS" | jq -r --argjson id "$RUN_ID" '.[] | select(.databaseId == $id) | .attempt')
+          # `attempt` is not a `gh run list` JSON field; the REST
+          # run object carries it as run_attempt.
+          ATTEMPT=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID" --jq .run_attempt || echo 1)
 
           if [ "$CONCLUSION" = "success" ]; then
             echo "Latest run for $CURRENT succeeded but the draft is incomplete (selective manual run?). Nothing to re-run; publish manually or re-dispatch the missing platforms."
