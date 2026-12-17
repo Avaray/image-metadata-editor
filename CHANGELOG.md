@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Non-UTF-8 path support**: file arguments, `--output`, and `--set @file` now keep the raw filename bytes instead of lossy UTF-8 replacement characters.
 - **Unknown-tag warnings**: writes that rewrite EXIF now warn when EXIF tags the encoder does not recognize are dropped (stderr for the CLI, status line in the TUI).
 - **TUI power mode completion**: `--power` now also saves every valid edit immediately, in addition to skipping confirmations and auto-saving on quit.
+- **Agent-friendly CLI**: `--json-errors` prints every failure (including usage errors while parsing) as a JSON envelope (`error`, `kind`, `exit_code`) on stderr.
+- **Run reports**: `--report <path>` writes a JSON outcome document (totals plus per-file status, changed flag, unknown-tag count, and error) for single-file and batch runs.
+- **Change preview trio**: `--diff` prints only the keys a `--set`/`--wipe` would change as `from`/`to` pairs; `--validate` checks a `--set` payload without writing and reports per-tag diagnostics as JSON (exit `1` when invalid); `--list-tags` prints the catalog of writable EXIF tags with their accepted value types.
+- **Smaller reads**: `--select <path,...>`, `--no-exif`, `--no-custom`, and `--truncate <chars>` shrink read output to the listed dotted paths, the wanted sections, or capped string lengths for context-limited callers.
+- **File facts**: `--info` prints format, size, header dimensions (PNG/WebP/JPEG headers, `null` when absent), and metadata tag counts as JSON without dumping the tags themselves.
+- **Write backups**: `--backup` copies each file about to be rewritten to `<file>.bak` before `--set`/`--wipe` writes it (including batch runs and overwritten `--output` destinations); `--dry-run`/`--diff` and no-op writes create no backup.
 
 ### Fixed
 - **JPEG XMP handling**: files whose first `APP1` segment is an XMP packet now read and write correctly instead of failing, and XMP segments survive `--set` operations.
