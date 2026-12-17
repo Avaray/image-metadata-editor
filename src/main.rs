@@ -59,6 +59,7 @@ fn run() -> Result<(), Error> {
     let mut wipe = false;
     let mut output: Option<std::path::PathBuf> = None;
     let mut dry_run = false;
+    let mut report: Option<std::path::PathBuf> = None;
     let mut recursive = false;
     let mut tui = false;
     let mut power = false;
@@ -85,6 +86,10 @@ fn run() -> Result<(), Error> {
                 output = Some(std::path::PathBuf::from(value));
             }
             lexopt::Arg::Long("dry-run") => dry_run = true,
+            lexopt::Arg::Long("report") => {
+                let value = parser.value().map_err(|_| Error::usage("--report requires a path argument"))?;
+                report = Some(std::path::PathBuf::from(value));
+            }
             lexopt::Arg::Long("json-errors") => {}
             lexopt::Arg::Short('r') | lexopt::Arg::Long("recursive") => recursive = true,
             lexopt::Arg::Short('t') | lexopt::Arg::Long("tui") => tui = true,
@@ -115,6 +120,12 @@ fn run() -> Result<(), Error> {
     if dry_run && output.is_some() {
         return Err(Error::usage("--dry-run and --output are mutually exclusive"));
     }
+    if report.as_deref().is_some_and(|path| path.as_os_str() == "-") {
+        return Err(Error::usage("--report requires a file path ('-' is not supported)"));
+    }
+    if tui && report.is_some() {
+        return Err(Error::usage("--report cannot be used with --tui"));
+    }
     if output.is_some() && recursive {
         return Err(Error::usage("--output cannot be used with --recursive"));
     }
@@ -125,7 +136,7 @@ fn run() -> Result<(), Error> {
         return Err(Error::usage("--tui cannot be combined with --set, --wipe, --dry-run, --output, or --recursive"));
     }
     let Some(file) = file else {
-        if writing || output.is_some() || dry_run || recursive {
+        if writing || output.is_some() || dry_run || recursive || report.is_some() {
             return Err(Error::usage("missing <file> argument"));
         }
         // Bare launch (optionally with --tui/--power/--watch/--expand): TUI in the
@@ -181,35 +192,103 @@ fn run() -> Result<(), Error> {
 
     if stdin_image {
         let bytes = read_input(&file)?;
-        return run_single("<stdin>", None, &bytes, operation, output, dry_run);
+        return run_single_reported("<stdin>", "<stdin>", None, &bytes, operation, output, dry_run, report.as_deref());
     }
     let root = file.as_path();
     if matches!(std::fs::metadata(root), Ok(kind) if kind.is_dir()) {
         if !matches!(output, Output::InPlace) {
             return Err(Error::usage("--output cannot be used with a directory"));
         }
-        return run_batch(root, recursive, operation, dry_run);
+        return run_batch(root, recursive, operation, dry_run, report.as_deref());
     }
     let bytes = read_input(&file)?;
-    run_single(&format!("'{}'", file.display()), Some(root), &bytes, operation, output, dry_run)
+    run_single_reported(&format!("'{}'", file.display()), &file.display().to_string(), Some(root), &bytes, operation, output, dry_run, report.as_deref())
 }
 
-fn run_single(display: &str, in_place: Option<&std::path::Path>, bytes: &[u8], operation: Operation, output: Output, dry_run: bool) -> Result<(), Error> {
+/// Run one file and report `(changed, dropped_unknown_tags)` for `--report`.
+fn run_single(display: &str, in_place: Option<&std::path::Path>, bytes: &[u8], operation: Operation, output: Output, dry_run: bool) -> Result<(bool, usize), Error> {
     let detected = format::detect(bytes).ok_or_else(|| Error::runtime(format!("unsupported image format in {display}: expected PNG, JPEG, or WebP (detected by magic bytes)")))?;
     match operation {
         Operation::Read => {
             let metadata = meta::read_metadata(bytes, detected)?;
-            print_json(&metadata.to_value())
+            print_json(&metadata.to_value())?;
+            Ok((false, 0))
         }
         Operation::Set(payloads) => {
             let outcome = write::apply_set(bytes, detected, &payloads)?;
-            if dry_run { finish_dry_run(bytes, &outcome, detected) } else { finish_write(in_place, output, bytes, outcome, detected) }
+            let summary = (outcome.changed, outcome.unknown_tags);
+            if dry_run {
+                finish_dry_run(bytes, &outcome, detected)?;
+            } else {
+                finish_write(in_place, output, bytes, outcome, detected)?;
+            }
+            Ok(summary)
         }
         Operation::Wipe => {
             let outcome = write::apply_wipe(bytes, detected)?;
-            if dry_run { finish_dry_run(bytes, &outcome, detected) } else { finish_write(in_place, output, bytes, outcome, detected) }
+            let summary = (outcome.changed, outcome.unknown_tags);
+            if dry_run {
+                finish_dry_run(bytes, &outcome, detected)?;
+            } else {
+                finish_write(in_place, output, bytes, outcome, detected)?;
+            }
+            Ok(summary)
         }
     }
+}
+
+/// Run a single file and, when `--report` was requested, write a
+/// one-entry report document describing the outcome (also on failure,
+/// best-effort, before the original error propagates).
+fn run_single_reported(display: &str, report_path: &str, in_place: Option<&std::path::Path>, bytes: &[u8], operation: Operation, output: Output, dry_run: bool, report: Option<&std::path::Path>) -> Result<(), Error> {
+    match run_single(display, in_place, bytes, operation, output, dry_run) {
+        Ok((changed, unknown_tags)) => {
+            if let Some(report) = report {
+                write_report(report, &[ReportEntry { path: report_path.to_string(), status: "ok", changed, unknown_tags, error: None }])?;
+            }
+            Ok(())
+        }
+        Err(err) => {
+            if let Some(report) = report {
+                let _ = write_report(report, &[ReportEntry { path: report_path.to_string(), status: "error", changed: false, unknown_tags: 0, error: Some(err.to_string()) }]);
+            }
+            Err(err)
+        }
+    }
+}
+
+/// One result row of a `--report` document.
+struct ReportEntry {
+    path: String,
+    status: &'static str,
+    changed: bool,
+    unknown_tags: usize,
+    error: Option<String>,
+}
+
+fn report_entry_value(entry: &ReportEntry) -> serde_json::Value {
+    serde_json::json!({
+        "path": entry.path,
+        "status": entry.status,
+        "changed": entry.changed,
+        "unknown_tags": entry.unknown_tags,
+        "error": entry.error,
+    })
+}
+
+/// Write the `--report` JSON document: totals plus one entry per file.
+fn write_report(path: &std::path::Path, entries: &[ReportEntry]) -> Result<(), Error> {
+    let succeeded = entries.iter().filter(|entry| entry.status == "ok").count();
+    let document = serde_json::json!({
+        "version": 1,
+        "total": entries.len(),
+        "succeeded": succeeded,
+        "failed": entries.len() - succeeded,
+        "results": entries.iter().map(report_entry_value).collect::<Vec<_>>(),
+    });
+    let mut text = serde_json::to_string_pretty(&document).map_err(|err| Error::runtime(format!("cannot encode report as JSON: {err}")))?;
+    text.push('\n');
+    std::fs::write(path, text).map_err(|err| Error::runtime(format!("cannot write report to '{}': {err}", path.display())))
 }
 
 /// Verify the write result against the source, then route it to its
@@ -250,17 +329,17 @@ fn warn_dropped_unknown(count: usize) {
     }
 }
 
-fn run_batch(dir: &std::path::Path, recursive: bool, operation: Operation, dry_run: bool) -> Result<(), Error> {
+fn run_batch(dir: &std::path::Path, recursive: bool, operation: Operation, dry_run: bool, report: Option<&std::path::Path>) -> Result<(), Error> {
     let entries = batch::collect(dir, recursive);
     match operation {
-        Operation::Read => batch_read(&entries),
+        Operation::Read => batch_read(&entries, report),
         Operation::Set(payloads) => {
             let op = BatchOp::Set(&payloads);
-            if dry_run { batch_dry_run(&entries, &op) } else { batch_write(&entries, &op) }
+            if dry_run { batch_dry_run(&entries, &op, report) } else { batch_write(&entries, &op, report) }
         }
         Operation::Wipe => {
             let op = BatchOp::Wipe;
-            if dry_run { batch_dry_run(&entries, &op) } else { batch_write(&entries, &op) }
+            if dry_run { batch_dry_run(&entries, &op, report) } else { batch_write(&entries, &op, report) }
         }
     }
 }
@@ -268,23 +347,27 @@ fn run_batch(dir: &std::path::Path, recursive: bool, operation: Operation, dry_r
 /// A batch read prints the aggregated `{ "<path>": <metadata> }` object to
 /// stdout. Per-file failures go to stderr without stopping the batch; stdout
 /// stays pure JSON. Any failure means exit `1` once the batch completes.
-fn batch_read(entries: &[batch::Entry]) -> Result<(), Error> {
+fn batch_read(entries: &[batch::Entry], report: Option<&std::path::Path>) -> Result<(), Error> {
     let mut aggregated = serde_json::Map::new();
+    let mut collected: Vec<ReportEntry> = Vec::new();
     let mut errors = 0u32;
     for entry in entries {
         match entry {
             batch::Entry::Failed { path, message } => {
                 eprintln!("ERROR {path}: {message}");
+                collected.push(ReportEntry { path: path.clone(), status: "error", changed: false, unknown_tags: 0, error: Some(message.clone()) });
                 errors += 1;
             }
             batch::Entry::Work { path } => {
                 let display = path.display().to_string();
                 match read_batch_file(path) {
                     Ok(value) => {
+                        collected.push(ReportEntry { path: display.clone(), status: "ok", changed: false, unknown_tags: 0, error: None });
                         aggregated.insert(display, value);
                     }
                     Err(err) => {
                         eprintln!("ERROR {display}: {err}");
+                        collected.push(ReportEntry { path: display, status: "error", changed: false, unknown_tags: 0, error: Some(err.to_string()) });
                         errors += 1;
                     }
                 }
@@ -292,6 +375,9 @@ fn batch_read(entries: &[batch::Entry]) -> Result<(), Error> {
         }
     }
     print_json(&serde_json::Value::Object(aggregated))?;
+    if let Some(report) = report {
+        write_report(report, &collected)?;
+    }
     if errors > 0 {
         std::process::exit(1);
     }
@@ -300,23 +386,27 @@ fn batch_read(entries: &[batch::Entry]) -> Result<(), Error> {
 
 /// A batch `--dry-run` prints the same aggregated shape a batch read would,
 /// holding every file's would-be result; nothing is written to disk.
-fn batch_dry_run(entries: &[batch::Entry], op: &BatchOp) -> Result<(), Error> {
+fn batch_dry_run(entries: &[batch::Entry], op: &BatchOp, report: Option<&std::path::Path>) -> Result<(), Error> {
     let mut aggregated = serde_json::Map::new();
+    let mut collected: Vec<ReportEntry> = Vec::new();
     let mut errors = 0u32;
     for entry in entries {
         match entry {
             batch::Entry::Failed { path, message } => {
                 eprintln!("ERROR {path}: {message}");
+                collected.push(ReportEntry { path: path.clone(), status: "error", changed: false, unknown_tags: 0, error: Some(message.clone()) });
                 errors += 1;
             }
             batch::Entry::Work { path } => {
                 let display = path.display().to_string();
                 match dry_run_batch_file(path, op) {
-                    Ok(value) => {
+                    Ok((value, changed, unknown_tags)) => {
+                        collected.push(ReportEntry { path: display.clone(), status: "ok", changed, unknown_tags, error: None });
                         aggregated.insert(display, value);
                     }
                     Err(err) => {
                         eprintln!("ERROR {display}: {err}");
+                        collected.push(ReportEntry { path: display, status: "error", changed: false, unknown_tags: 0, error: Some(err.to_string()) });
                         errors += 1;
                     }
                 }
@@ -324,6 +414,9 @@ fn batch_dry_run(entries: &[batch::Entry], op: &BatchOp) -> Result<(), Error> {
         }
     }
     print_json(&serde_json::Value::Object(aggregated))?;
+    if let Some(report) = report {
+        write_report(report, &collected)?;
+    }
     if errors > 0 {
         std::process::exit(1);
     }
@@ -333,29 +426,33 @@ fn batch_dry_run(entries: &[batch::Entry], op: &BatchOp) -> Result<(), Error> {
 /// A batch `--set`/`--wipe` modifies each supported file in place, with
 /// per-file progress on stderr and a final summary line. One file's failure
 /// never stops the batch; any failure means exit `1` after the summary.
-fn batch_write(entries: &[batch::Entry], op: &BatchOp) -> Result<(), Error> {
+fn batch_write(entries: &[batch::Entry], op: &BatchOp, report: Option<&std::path::Path>) -> Result<(), Error> {
     let total = entries.len();
     let mut succeeded = 0usize;
     let mut errors = 0usize;
+    let mut collected: Vec<ReportEntry> = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
         let n = index + 1;
         match entry {
             batch::Entry::Failed { path, message } => {
                 eprintln!("[{n}/{total}] ERROR {path}: {message}");
+                collected.push(ReportEntry { path: path.clone(), status: "error", changed: false, unknown_tags: 0, error: Some(message.clone()) });
                 errors += 1;
             }
             batch::Entry::Work { path } => {
                 let display = path.display().to_string();
                 match apply_batch_write(path, op) {
-                    Ok(unknown_tags) => {
+                    Ok((changed, unknown_tags)) => {
                         eprintln!("[{n}/{total}] OK {display}");
                         if unknown_tags > 0 {
                             eprintln!("[{n}/{total}] WARNING {display}: dropped {unknown_tags} unknown EXIF tag(s) the encoder does not recognize");
                         }
+                        collected.push(ReportEntry { path: display, status: "ok", changed, unknown_tags, error: None });
                         succeeded += 1;
                     }
                     Err(err) => {
                         eprintln!("[{n}/{total}] ERROR {display}: {err}");
+                        collected.push(ReportEntry { path: display, status: "error", changed: false, unknown_tags: 0, error: Some(err.to_string()) });
                         errors += 1;
                     }
                 }
@@ -363,6 +460,9 @@ fn batch_write(entries: &[batch::Entry], op: &BatchOp) -> Result<(), Error> {
         }
     }
     eprintln!("Done: {succeeded}/{total} succeeded, {errors} errors");
+    if let Some(report) = report {
+        write_report(report, &collected)?;
+    }
     if errors > 0 {
         std::process::exit(1);
     }
@@ -375,7 +475,7 @@ fn read_batch_file(path: &std::path::Path) -> Result<serde_json::Value, Error> {
     Ok(meta::read_metadata(&bytes, detected)?.to_value())
 }
 
-fn dry_run_batch_file(path: &std::path::Path, op: &BatchOp) -> Result<serde_json::Value, Error> {
+fn dry_run_batch_file(path: &std::path::Path, op: &BatchOp) -> Result<(serde_json::Value, bool, usize), Error> {
     let bytes = std::fs::read(path).map_err(|err| Error::runtime(format!("cannot read file: {err}")))?;
     let detected = format::detect(&bytes).ok_or_else(|| Error::runtime("unsupported image format: expected PNG, JPEG, or WebP (detected by magic bytes)"))?;
     let outcome = match op {
@@ -386,10 +486,11 @@ fn dry_run_batch_file(path: &std::path::Path, op: &BatchOp) -> Result<serde_json
     if outcome.unknown_tags > 0 {
         eprintln!("warning: dropped {} unknown EXIF tag(s) in {}", outcome.unknown_tags, path.display());
     }
-    Ok(meta::read_metadata(&outcome.bytes, detected)?.to_value())
+    let summary = (outcome.changed, outcome.unknown_tags);
+    Ok((meta::read_metadata(&outcome.bytes, detected)?.to_value(), summary.0, summary.1))
 }
 
-fn apply_batch_write(path: &std::path::Path, op: &BatchOp) -> Result<usize, Error> {
+fn apply_batch_write(path: &std::path::Path, op: &BatchOp) -> Result<(bool, usize), Error> {
     let bytes = std::fs::read(path).map_err(|err| Error::runtime(format!("cannot read file: {err}")))?;
     let detected = format::detect(&bytes).ok_or_else(|| Error::runtime("unsupported image format: expected PNG, JPEG, or WebP (detected by magic bytes)"))?;
     let outcome = match op {
@@ -397,11 +498,12 @@ fn apply_batch_write(path: &std::path::Path, op: &BatchOp) -> Result<usize, Erro
         BatchOp::Wipe => write::apply_wipe(&bytes, detected)?,
     };
     if !outcome.changed {
-        return Ok(0);
+        return Ok((false, 0));
     }
+    let summary = (outcome.changed, outcome.unknown_tags);
     write::verify(&bytes, &outcome.bytes, detected)?;
     write::write_atomic(path, &outcome.bytes)?;
-    Ok(outcome.unknown_tags)
+    Ok(summary)
 }
 
 /// Resolve one `--set` argument to its payload text: `-` reads stdin, `@<path>`

@@ -23,6 +23,41 @@ fn work_dir(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
     (dir, root)
 }
 
+#[test]
+fn batch_write_report_captures_per_file_results() {
+    let (_dir, root) = work_dir(&[("photo.jpg", "good.jpg"), ("corrupt.jpg", "bad.jpg"), ("bare.png", "note.txt")]);
+    let report = root.join("report.json");
+    run_ime().arg(&root).arg("--set").arg(r#"{"exif": {"Make": "Reported"}}"#).arg("--report").arg(&report).assert().failure().code(1);
+    let document: Value = serde_json::from_str(&std::fs::read_to_string(&report).unwrap()).unwrap();
+    // bare.png renamed to note.txt still counts: detection is by magic bytes.
+    assert_eq!(document["total"], 3);
+    assert_eq!(document["succeeded"], 2);
+    assert_eq!(document["failed"], 1);
+    let by_path: std::collections::HashMap<&str, &Value> = document["results"].as_array().unwrap().iter().map(|entry| (entry["path"].as_str().unwrap(), entry)).collect();
+    let good = by_path[key(&root, "bad.jpg").as_str()];
+    assert_eq!(good["status"], "error");
+    assert!(good["error"].as_str().unwrap().len() > 0);
+    let good = by_path[key(&root, "good.jpg").as_str()];
+    assert_eq!(good["status"], "ok");
+    assert_eq!(good["changed"], true);
+    assert_eq!(good["unknown_tags"], 0);
+    assert!(good["error"].is_null());
+}
+
+#[test]
+fn single_write_report_marks_changed_then_noop() {
+    let (_dir, root) = work_dir(&[("photo.jpg", "photo.jpg")]);
+    let photo = root.join("photo.jpg");
+    let report = root.join("report.json");
+    for (make, changed) in [("ReportedMake", true), ("ReportedMake", false)] {
+        run_ime().arg(&photo).arg("--set").arg(format!(r#"{{"exif": {{"Make": "{make}"}}}}"#)).arg("--report").arg(&report).assert().success().stdout(predicate::str::is_empty());
+        let document: Value = serde_json::from_str(&std::fs::read_to_string(&report).unwrap()).unwrap();
+        assert_eq!(document["total"], 1);
+        assert_eq!(document["results"][0]["changed"], changed);
+        assert_eq!(document["results"][0]["status"], "ok");
+    }
+}
+
 /// Read a directory through the binary, asserting success and valid JSON.
 fn read_batch(dir: &Path, extra: &[&str]) -> Value {
     let mut cmd = run_ime();
