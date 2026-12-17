@@ -308,45 +308,38 @@ jobs:
           name: ime-windows-amd64.exe
           path: dist/
 
-      - name: Calculate SHA-256 hashes
-        id: hashes
-        run: |
-          echo "hashes<<EOF" >> $GITHUB_OUTPUT
-          echo "| File | SHA-256 |" >> $GITHUB_OUTPUT
-          echo "| --- | --- |" >> $GITHUB_OUTPUT
-          for file in dist/*; do
-            if [ -f "$file" ]; then
-              sha256=$(sha256sum "$file" | awk '{print $1}')
-              basename=$(basename "$file")
-              echo "| \`$basename\` | **$sha256** |" >> $GITHUB_OUTPUT
-            fi
-          done
-          echo "EOF" >> $GITHUB_OUTPUT
-
-      - name: Generate commit changelog
+      - name: Generate release notes
         id: changelog
         shell: bash
+        env:
+          REPO: ${{ github.repository }}
         run: |
           TARGET_TAG="${{ needs.check-version.outputs.version }}"
-          
+
           # Find previous tag matching strictly "vX.Y.Z" format (e.g. v1.0.0), ignoring suffixes like v1.0.0-test.
           # The "|| true" keeps "set -e -o pipefail" alive when no tag matches (first release).
           PREV_TAG=$(git tag -l --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -v "^${TARGET_TAG}$" | head -n 1 || true)
-          
+
           if [ -n "$PREV_TAG" ]; then
-            echo "Fetching commits between $PREV_TAG and HEAD"
+            echo "compare_url=https://github.com/${REPO}/compare/${PREV_TAG}...${TARGET_TAG}" >> $GITHUB_OUTPUT
             COMMIT_RANGE="${PREV_TAG}..HEAD"
           else
-            echo "No previous release tag found. Fetching full history."
+            echo "compare_url=https://github.com/${REPO}/commits/${TARGET_TAG}" >> $GITHUB_OUTPUT
             COMMIT_RANGE="HEAD"
           fi
-          
-          # Filter Conventional Commits (feat, fix, perf, refactor, revert)
-          CHANGES=$(git log $COMMIT_RANGE --pretty=format:"- %s (%h)" | grep -iE "^- (feat|fix|perf|refactor|revert)(\([^\)]+\))?:" || echo "- No significant changes in this release.")
-          
+
+          # Release notes come from the curated CHANGELOG.md section, not from
+          # commit subjects (non-conventional commits would silently vanish).
+          VER="${TARGET_TAG#v}"
+          NOTES=$(awk "/^## \\[${VER}\\]/{flag=1;next} /^## \\[/{flag=0}flag" CHANGELOG.md)
+          if [ -z "$NOTES" ]; then
+            echo "No CHANGELOG section for $VER, falling back to the commit list."
+            NOTES=$(git log "$COMMIT_RANGE" --pretty=format:"- %s (%h)" | head -n 100)
+          fi
+
           EOF=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)
           echo "notes<<$EOF" >> $GITHUB_OUTPUT
-          echo "$CHANGES" >> $GITHUB_OUTPUT
+          echo "$NOTES" >> $GITHUB_OUTPUT
           echo "$EOF" >> $GITHUB_OUTPUT
 
       - name: Create Release and Upload Assets
@@ -361,16 +354,12 @@ jobs:
           # Falls back to the default token when unset.
           token: ${{ secrets.RELEASE_TOKEN || github.token }}
           body: |
-            ## 🚀 What's Changed
+            ## What's Changed
 
             ${{ steps.changelog.outputs.notes }}
 
             ---
-            **Full Changelog**: https://github.com/${{ github.repository }}/compare/${{ needs.check-version.outputs.version }}
-
-            ## 🔒 SHA-256 Checksums
-
-            ${{ steps.hashes.outputs.hashes }}
+            **Full Changelog**: ${{ steps.changelog.outputs.compare_url }}
 
   publish-crate:
     name: Publish to crates.io
