@@ -344,13 +344,12 @@ fn resolve_symlink(dest: &Path) -> std::path::PathBuf {
     current
 }
 
-/// Move `temp` over `dest`. Unix `rename` replaces atomically; Windows needs
-/// the destination removed first for the same silent-overwrite behavior.
+/// Move `temp` over `dest`, replacing it atomically on every platform:
+/// Unix `rename` replaces the destination, and `std::fs::rename` does too
+/// on Windows (`MoveFileExW` / `SetFileInformationByHandle` replace an
+/// existing file). Removing `dest` by hand first would only open a window
+/// where a failed rename loses the original file entirely.
 fn replace(temp: &Path, dest: &Path) -> Result<(), Error> {
-    #[cfg(windows)]
-    if dest.exists() {
-        std::fs::remove_file(dest).map_err(|err| Error::runtime(format!("cannot write to '{}': {err}", dest.display())))?;
-    }
     std::fs::rename(temp, dest).map_err(|err| Error::runtime(format!("cannot write to '{}': {err}", dest.display())))
 }
 
