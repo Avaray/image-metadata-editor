@@ -1213,6 +1213,7 @@ impl App {
         let parsed = crate::merge::parse_set_payload(&text).map_err(|err| err.to_string())?;
         let format = crate::format::detect(bytes).ok_or_else(|| "unsupported image format".to_string())?;
         let outcome = crate::write::apply_set(bytes, format, std::slice::from_ref(&parsed)).map_err(|err| err.to_string())?;
+        let dropped_unknown = outcome.unknown_tags;
         if outcome.changed {
             crate::write::verify(bytes, &outcome.bytes, format).map_err(|err| err.to_string())?;
             self.preview_bytes = Some(outcome.bytes);
@@ -1220,6 +1221,9 @@ impl App {
         }
         self.reload_preview_memory();
         self.persist_if_power();
+        if dropped_unknown > 0 && self.status.is_none() {
+            self.set_status(format!("warning: dropped {dropped_unknown} unknown EXIF tag(s)"));
+        }
         Ok(())
     }
 

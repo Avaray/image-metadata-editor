@@ -208,6 +208,7 @@ fn finish_write(in_place: Option<&std::path::Path>, output: Output, source: &[u8
         return Ok(());
     }
     write::verify(source, &outcome.bytes, format)?;
+    warn_dropped_unknown(outcome.unknown_tags);
     match output {
         Output::InPlace => match in_place {
             // Stdin writes always resolve to `Output::Stdout`, so an in-place
@@ -224,8 +225,17 @@ fn finish_write(in_place: Option<&std::path::Path>, output: Output, source: &[u8
 /// would, then print the resulting metadata instead of writing anything.
 fn finish_dry_run(source: &[u8], outcome: &write::WriteOutcome, format: format::ImageFormat) -> Result<(), Error> {
     write::verify(source, &outcome.bytes, format)?;
+    warn_dropped_unknown(outcome.unknown_tags);
     let metadata = meta::read_metadata(&outcome.bytes, format)?;
     print_json(&metadata.to_value())
+}
+
+/// Report EXIF tags the encoder does not recognize and therefore dropped.
+/// Warnings go to stderr so stdout stays pure JSON or image bytes.
+fn warn_dropped_unknown(count: usize) {
+    if count > 0 {
+        eprintln!("warning: dropped {count} unknown EXIF tag(s) the encoder does not recognize");
+    }
 }
 
 fn run_batch(dir: &std::path::Path, recursive: bool, operation: Operation, dry_run: bool) -> Result<(), Error> {
@@ -325,8 +335,11 @@ fn batch_write(entries: &[batch::Entry], op: &BatchOp) -> Result<(), Error> {
             batch::Entry::Work { path } => {
                 let display = path.display().to_string();
                 match apply_batch_write(path, op) {
-                    Ok(()) => {
+                    Ok(unknown_tags) => {
                         eprintln!("[{n}/{total}] OK {display}");
+                        if unknown_tags > 0 {
+                            eprintln!("[{n}/{total}] WARNING {display}: dropped {unknown_tags} unknown EXIF tag(s) the encoder does not recognize");
+                        }
                         succeeded += 1;
                     }
                     Err(err) => {
@@ -358,10 +371,13 @@ fn dry_run_batch_file(path: &std::path::Path, op: &BatchOp) -> Result<serde_json
         BatchOp::Wipe => write::apply_wipe(&bytes, detected)?,
     };
     write::verify(&bytes, &outcome.bytes, detected)?;
+    if outcome.unknown_tags > 0 {
+        eprintln!("warning: dropped {} unknown EXIF tag(s) in {}", outcome.unknown_tags, path.display());
+    }
     Ok(meta::read_metadata(&outcome.bytes, detected)?.to_value())
 }
 
-fn apply_batch_write(path: &std::path::Path, op: &BatchOp) -> Result<(), Error> {
+fn apply_batch_write(path: &std::path::Path, op: &BatchOp) -> Result<usize, Error> {
     let bytes = std::fs::read(path).map_err(|err| Error::runtime(format!("cannot read file: {err}")))?;
     let detected = format::detect(&bytes).ok_or_else(|| Error::runtime("unsupported image format: expected PNG, JPEG, or WebP (detected by magic bytes)"))?;
     let outcome = match op {
@@ -369,10 +385,11 @@ fn apply_batch_write(path: &std::path::Path, op: &BatchOp) -> Result<(), Error> 
         BatchOp::Wipe => write::apply_wipe(&bytes, detected)?,
     };
     if !outcome.changed {
-        return Ok(());
+        return Ok(0);
     }
     write::verify(&bytes, &outcome.bytes, detected)?;
-    write::write_atomic(path, &outcome.bytes)
+    write::write_atomic(path, &outcome.bytes)?;
+    Ok(outcome.unknown_tags)
 }
 
 /// Resolve one `--set` argument to its payload text: `-` reads stdin, `@<path>`

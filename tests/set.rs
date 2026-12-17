@@ -369,6 +369,22 @@ fn paths_with_non_utf8_names_work() {
 }
 
 #[test]
+fn set_warns_when_dropping_unknown_exif_tags() {
+    let (_dir, path) = work_copy("photo.jpg");
+    let mut bytes = std::fs::read(&path).unwrap();
+    // Repoint the Software entry (tag 0x0131, ASCII type) at a code the
+    // encoder does not know.
+    let pos = bytes.windows(4).position(|w| w[0] == 0x31 && w[1] == 0x01 && w[2] == 0x02 && w[3] == 0x00).expect("Software IFD entry");
+    bytes[pos] = 0x01;
+    bytes[pos + 1] = 0xEF;
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(read_json(&path)["exif"].get("Software").is_none(), "patched tag must be hidden from reads");
+
+    run_ime().arg(&path).arg("--set").arg(r#"{"exif": {"Make": "WarnTest"}}"#).assert().success().stderr(predicate::str::contains("unknown EXIF"));
+    assert_eq!(read_json(&path)["exif"]["Make"], json!("WarnTest"));
+}
+
+#[test]
 fn output_to_missing_directory_reports_the_io_error() {
     let (_dir, path) = work_copy("photo.jpg");
     let missing = path.parent().unwrap().join("nope").join("out.jpg");

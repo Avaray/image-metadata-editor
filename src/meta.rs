@@ -35,6 +35,9 @@ pub struct Metadata {
     /// prefix included), so a rewrite can re-add the tag byte-for-byte when
     /// the user did not change it.
     pub user_comment_raw: Option<Vec<u8>>,
+    /// Tags present in the file that the encoder does not recognize. They
+    /// are hidden from output and dropped by any EXIF rewrite.
+    pub unknown_tags: usize,
 }
 
 impl Metadata {
@@ -72,6 +75,7 @@ fn read_metadata_impl(bytes: &[u8], format: ImageFormat, traverse_output: bool) 
     let mut exif = Map::new();
     let mut codes = std::collections::HashMap::new();
     let mut user_comment: Option<Vec<u8>> = None;
+    let mut unknown_tags = 0usize;
 
     // PNG EXIF is extracted at the chunk level first (`eXIf` or an
     // ImageMagick raw-profile `tEXt`/`zTXt` chunk — the latter is where
@@ -121,8 +125,12 @@ fn read_metadata_impl(bytes: &[u8], format: ImageFormat, traverse_output: bool) 
                 }
                 continue;
             }
-            let Ok(tag) = ExifTag::from_u16(code, &group) else {
-                continue;
+            let tag = match ExifTag::from_u16(code, &group) {
+                Ok(tag) => tag,
+                Err(_) => {
+                    unknown_tags += 1;
+                    continue;
+                }
             };
             let name = canonical_name(&tag);
             if exif.contains_key(&name) {
@@ -149,7 +157,7 @@ fn read_metadata_impl(bytes: &[u8], format: ImageFormat, traverse_output: bool) 
         }
     }
 
-    Ok(Metadata { exif, custom, codes, has_exif, user_comment_raw: user_comment })
+    Ok(Metadata { exif, custom, codes, has_exif, user_comment_raw: user_comment, unknown_tags })
 }
 
 /// The canonical variant name of a `little_exif` tag (e.g. `Make`, `GPSLatitude`).

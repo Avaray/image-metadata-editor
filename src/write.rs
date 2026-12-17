@@ -27,6 +27,9 @@ const USER_COMMENT_ASCII_PREFIX: &[u8] = b"ASCII\0\0\0";
 pub struct WriteOutcome {
     pub bytes: Vec<u8>,
     pub changed: bool,
+    /// Unknown EXIF tags the encoder dropped while producing `bytes`
+    /// (0 when EXIF was not rewritten, and for `--wipe`).
+    pub unknown_tags: usize,
 }
 
 /// Compute the `--set` result: deep-merge the pre-parsed payloads in order
@@ -67,10 +70,11 @@ pub fn apply_set(source: &[u8], format: ImageFormat, payloads: &[merge::SetPaylo
     let custom_changed = merged_custom != current.custom;
 
     if sets.is_empty() && deletes.is_empty() && !custom_changed {
-        return Ok(WriteOutcome { bytes: source.to_vec(), changed: false });
+        return Ok(WriteOutcome { bytes: source.to_vec(), changed: false, unknown_tags: 0 });
     }
 
     let mut result = source.to_vec();
+    let mut dropped_unknown = 0usize;
     match format {
         ImageFormat::Png => {
             // The encoder drops UserComment on a PNG rewrite, so whenever
@@ -91,6 +95,7 @@ pub fn apply_set(source: &[u8], format: ImageFormat, payloads: &[merge::SetPaylo
                 sets.push(ExifTag::UserComment(raw.clone()));
             }
             if !sets.is_empty() || !deletes.is_empty() {
+                dropped_unknown = current.unknown_tags;
                 run_little_exif(&mut result, format, sets, deletes, current.has_exif)?;
             }
             if custom_changed {
@@ -101,10 +106,11 @@ pub fn apply_set(source: &[u8], format: ImageFormat, payloads: &[merge::SetPaylo
             if custom_changed {
                 apply_jpeg_custom(&mut sets, &mut deletes, merged_custom.as_ref())?;
             }
+            dropped_unknown = current.unknown_tags;
             run_little_exif(&mut result, format, sets, deletes, current.has_exif)?;
         }
     }
-    Ok(WriteOutcome { bytes: result, changed: true })
+    Ok(WriteOutcome { bytes: result, changed: true, unknown_tags: dropped_unknown })
 }
 
 /// Compute the `--wipe` result: remove every standard EXIF tag, every custom
@@ -116,7 +122,7 @@ pub fn apply_wipe(source: &[u8], format: ImageFormat) -> Result<WriteOutcome, Er
         ImageFormat::Webp => webp::wipe(source)?,
     };
     let changed = result != source;
-    Ok(WriteOutcome { bytes: result, changed })
+    Ok(WriteOutcome { bytes: result, changed, unknown_tags: 0 })
 }
 
 fn build_tag(name: &str, value: &Value) -> Result<ExifTag, Error> {
