@@ -15,7 +15,8 @@
 - Navigation:
   - **Up/Down** — move the cursor among the currently visible entries. Wraps around: Up from the first entry moves to the last, Down from the last moves to the first.
   - **PageUp/PageDown** — move the cursor by one panel's height. Clamps at the ends (stops on the first/last entry) rather than wrapping.
-  - **Right** — on a directory, enters it. On a supported file, switches focus to the metadata panel (its preview is already loading/loaded — see Loading states below) rather than doing nothing. No-op specifically on the `..` entry (going up is Left's job — see below; entering `..` via Right would be a redundant, confusing second way to do the same thing).
+  - **Right** — on a directory, enters it. On a supported file, switches focus to the metadata panel (its preview is already loading/loaded — see Loading states below) rather than doing nothing. No-op specifically on the `..` entry: Right only ever goes deeper, never up.
+  - **Enter** — behaves like Right, except on the `..` entry, where it navigates to the parent directory (goes up).
   - **Left** — go to the parent directory, regardless of which entry the cursor is currently on (not only when the cursor is on `..`).
 - **`c`** — copies the selected entry's name (file or directory) as plain text.
 - **Ctrl+C** — copies the selected entry's full absolute filesystem path.
@@ -52,13 +53,11 @@
 
 ### Confirmations
 
-`w` (wipe) and `d` (delete key) each show a **Yes / No** confirmation before acting, unless `--power`/`-p` is active, in which case the action runs immediately with no prompt. Escape is always equivalent to **No** — both dismiss with no effect. On **Yes**, the action writes to disk immediately; it is not deferred.
+`w` (wipe) and `d` (delete key) each show a **Yes / No** confirmation before acting, unless `--power`/`-p` is active, in which case the action runs immediately with no prompt. Escape is always equivalent to **No** — both dismiss with no effect. On **Yes**, the action is applied (see "Editing and saving" for when it reaches disk).
 
 ### Editing and saving
 
-Value edits (`e`, Enter-on-a-leaf, `n`) are held in memory while the editor is open; confirming the edit (Enter) both validates and writes it to disk immediately, through the same atomic-write-and-verify pipeline `--set` uses (`05-architecture.md`). This is the same immediacy as `w`/`d` — there is no separate "unsaved changes" buffer spanning multiple edits.
-
-> **Assumption:** `02-cli-interface.md`'s existing `--power` bullet ("skips confirmations and auto-saves on quit") implies something to save on quit in non-`--power` mode. Since every edit above already writes on confirmation, this should be rare in practice; this spec treats it as covering the edge case of a confirmed-but-not-yet-flushed write. Confirm this matches the intent, or say what "auto-saves on quit" was meant to cover instead.
+All edits (`e`, Enter-on-a-leaf, `n`, `d`, `w`) are validated when confirmed (Enter in an editor, Yes in a confirmation), using the same rules as `--set`; an invalid edit is not applied. A valid edit is applied to the in-memory preview only — the metadata panel header shows `[Modified]` until it is saved. **Ctrl+S** writes the preview to disk through the same atomic-write-and-verify pipeline `--set` uses (`05-architecture.md`); **Ctrl+D** discards the changes and reloads the file from disk. While changes are unsaved, navigating to another file or directory and pressing `q` are blocked with a status warning. The buffer exists so a sequence of edits can be reviewed, and undone wholesale with Ctrl+D, before anything reaches disk. In `--power` mode there is no buffer: confirmations are skipped and every valid edit is written to disk immediately (a failed write keeps the change in memory, marked modified, and reports the failure); quitting also auto-saves any pending change instead of blocking.
 
 ## Text editing
 
