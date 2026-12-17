@@ -39,6 +39,13 @@ on:
 permissions:
   contents: write
 
+# One release at a time, queued (never cancelled): a cancelled run could
+# stop between the tag and the crates.io publish and leave a silent gap.
+# Queued runs are cheap — check-version sees the tag and skips in seconds.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   check-version:
     name: Check Version
