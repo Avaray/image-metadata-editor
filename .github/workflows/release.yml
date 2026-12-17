@@ -355,6 +355,11 @@ jobs:
           tag_name: ${{ needs.check-version.outputs.version }}
           files: dist/*
           generate_release_notes: false
+          # Personal authorship: a PAT (classic or fine-grained with
+          # Contents read+write) stored as the RELEASE_TOKEN secret makes
+          # the release author the owner instead of github-actions.
+          # Falls back to the default token when unset.
+          token: ${{ secrets.RELEASE_TOKEN || github.token }}
           body: |
             ## 🚀 What's Changed
 
