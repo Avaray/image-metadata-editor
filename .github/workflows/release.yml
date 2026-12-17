@@ -371,7 +371,7 @@ jobs:
   publish-crate:
     name: Publish to crates.io
     runs-on: ubuntu-latest
-    needs: [check-version, build-linux, build-linux-arm, build-macos, build-windows]
+    needs: [check-version, build-linux, build-linux-arm, build-macos, build-windows, create-release]
     if: needs.check-version.outputs.is_new_version == 'true' && !failure() && !cancelled() && (github.event_name != 'workflow_dispatch' || github.event.inputs.full_publish == 'true')
     steps:
       - name: Checkout repository
@@ -389,12 +389,26 @@ jobs:
       - name: Publish to crates.io
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: cargo publish
+        run: |
+          # Publish only when the Cargo.toml version is strictly higher than
+          # the highest version already on crates.io; otherwise skip
+          # gracefully (green) instead of failing. This covers exact
+          # duplicates (re-runs) and downgrades alike.
+          NAME=$(grep '^name = ' Cargo.toml | head -1 | awk -F '"' '{print $2}')
+          VERSION=$(grep '^version = ' Cargo.toml | head -1 | awk -F '"' '{print $2}')
+          MAX_PUBLISHED=$(curl -sf -H "User-Agent: ime-release-workflow (https://github.com/Avaray/image-metadata-editor)" "https://crates.io/api/v1/crates/${NAME}?per_page=100" | jq -r '.versions[].num' 2>/dev/null | sort -V | tail -n 1 || true)
+          [ -n "$MAX_PUBLISHED" ] || MAX_PUBLISHED="0.0.0"
+          HIGHEST=$(printf '%s\n%s\n' "$MAX_PUBLISHED" "$VERSION" | sort -V | tail -n 1)
+          if [ "$VERSION" = "$MAX_PUBLISHED" ] || [ "$HIGHEST" != "$VERSION" ]; then
+            echo "v${VERSION} is not higher than the highest published version v${MAX_PUBLISHED}, skipping publish"
+          else
+            cargo publish
+          fi
 
   publish-npm:
     name: Publish to NPM
     runs-on: ubuntu-latest
-    needs: [check-version, build-linux, build-linux-arm, build-macos, build-windows]
+    needs: [check-version, build-linux, build-linux-arm, build-macos, build-windows, create-release]
     if: needs.check-version.outputs.is_new_version == 'true' && !failure() && !cancelled() && (github.event_name != 'workflow_dispatch' || github.event.inputs.full_publish == 'true')
     permissions:
       contents: read
