@@ -37,7 +37,18 @@ enum BatchOp<'a> {
 
 fn main() {
     if let Err(err) = run() {
-        eprintln!("ime: {err}");
+        // --json-errors is detected by a plain argv scan (not the parser) so
+        // that even usage errors raised while parsing can use the envelope.
+        if std::env::args_os().any(|arg| arg == "--json-errors") {
+            let kind = match &err {
+                Error::Usage(_) => "usage",
+                Error::Runtime(_) => "runtime",
+            };
+            let envelope = serde_json::json!({"error": err.to_string(), "kind": kind, "exit_code": err.exit_code()});
+            eprintln!("{envelope}");
+        } else {
+            eprintln!("ime: {err}");
+        }
         std::process::exit(err.exit_code());
     }
 }
@@ -74,6 +85,7 @@ fn run() -> Result<(), Error> {
                 output = Some(std::path::PathBuf::from(value));
             }
             lexopt::Arg::Long("dry-run") => dry_run = true,
+            lexopt::Arg::Long("json-errors") => {}
             lexopt::Arg::Short('r') | lexopt::Arg::Long("recursive") => recursive = true,
             lexopt::Arg::Short('t') | lexopt::Arg::Long("tui") => tui = true,
             lexopt::Arg::Short('p') | lexopt::Arg::Long("power") => power = true,

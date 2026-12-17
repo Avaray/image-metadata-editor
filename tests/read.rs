@@ -203,6 +203,23 @@ fn reads_image_from_stdin() {
 }
 
 #[test]
+fn json_errors_wraps_errors_in_a_json_envelope() {
+    let usage = std::process::Command::new(env!("CARGO_BIN_EXE_ime")).arg("--json-errors").arg("--bogus-flag").output().unwrap();
+    assert_eq!(usage.status.code(), Some(2));
+    assert!(usage.stdout.is_empty());
+    let envelope: serde_json::Value = serde_json::from_slice(&usage.stderr).unwrap();
+    assert_eq!(envelope["kind"], "usage");
+    assert_eq!(envelope["exit_code"], 2);
+    assert!(envelope["error"].as_str().unwrap().contains("--bogus-flag"));
+
+    let runtime = std::process::Command::new(env!("CARGO_BIN_EXE_ime")).arg("--json-errors").arg("no-such-file.jpg").output().unwrap();
+    assert_eq!(runtime.status.code(), Some(1));
+    let envelope: serde_json::Value = serde_json::from_slice(&runtime.stderr).unwrap();
+    assert_eq!(envelope["kind"], "runtime");
+    assert_eq!(envelope["exit_code"], 1);
+}
+
+#[test]
 fn exit_codes_for_missing_file_bad_flag_and_info_flags() {
     Command::cargo_bin("ime").unwrap().arg(fixture("does-not-exist.png")).assert().failure().code(1);
     Command::cargo_bin("ime").unwrap().arg(fixture("photo.png")).arg("--nope").assert().failure().code(2);
