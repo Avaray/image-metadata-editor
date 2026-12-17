@@ -25,7 +25,7 @@ enum Operation {
 
 enum Output {
     InPlace,
-    Path(String),
+    Path(std::path::PathBuf),
     Stdout,
 }
 
@@ -43,10 +43,10 @@ fn main() {
 }
 
 fn run() -> Result<(), Error> {
-    let mut file: Option<String> = None;
-    let mut sets: Vec<String> = Vec::new();
+    let mut file: Option<std::path::PathBuf> = None;
+    let mut sets: Vec<std::ffi::OsString> = Vec::new();
     let mut wipe = false;
-    let mut output: Option<String> = None;
+    let mut output: Option<std::path::PathBuf> = None;
     let mut dry_run = false;
     let mut recursive = false;
     let mut tui = false;
@@ -66,12 +66,12 @@ fn run() -> Result<(), Error> {
             }
             lexopt::Arg::Short('s') | lexopt::Arg::Long("set") => {
                 let value = parser.value().map_err(|_| Error::usage("--set requires a JSON argument"))?;
-                sets.push(value.to_string_lossy().into_owned());
+                sets.push(value);
             }
             lexopt::Arg::Short('w') | lexopt::Arg::Long("wipe") => wipe = true,
             lexopt::Arg::Short('o') | lexopt::Arg::Long("output") => {
                 let value = parser.value().map_err(|_| Error::usage("--output requires a path argument"))?;
-                output = Some(value.to_string_lossy().into_owned());
+                output = Some(std::path::PathBuf::from(value));
             }
             lexopt::Arg::Long("dry-run") => dry_run = true,
             lexopt::Arg::Short('r') | lexopt::Arg::Long("recursive") => recursive = true,
@@ -83,7 +83,7 @@ fn run() -> Result<(), Error> {
                 if file.is_some() {
                     return Err(Error::usage("expected a single <file> argument"));
                 }
-                file = Some(path.to_string_lossy().into_owned());
+                file = Some(std::path::PathBuf::from(path));
             }
             lexopt::Arg::Short(flag) => return Err(Error::usage(format!("unexpected argument '-{flag}'"))),
             lexopt::Arg::Long(flag) => return Err(Error::usage(format!("unexpected argument '--{flag}'"))),
@@ -106,7 +106,7 @@ fn run() -> Result<(), Error> {
     if output.is_some() && recursive {
         return Err(Error::usage("--output cannot be used with --recursive"));
     }
-    if sets.iter().filter(|set| set.as_str() == "-").count() > 1 {
+    if sets.iter().filter(|set| set.as_os_str() == "-").count() > 1 {
         return Err(Error::usage("at most one --set - may appear per invocation"));
     }
     if tui && (writing || output.is_some() || dry_run || recursive) {
@@ -121,11 +121,12 @@ fn run() -> Result<(), Error> {
         let cwd = std::env::current_dir().map_err(|err| Error::runtime(format!("cannot open current directory: {err}")))?;
         return tui::run(&cwd, power, watch, expand);
     };
+    let stdin_image = file.as_os_str() == "-";
     if tui {
-        if file == "-" {
+        if stdin_image {
             return Err(Error::usage("--tui cannot be used with <file> - (stdin)"));
         }
-        return tui::run(std::path::Path::new(&file), power, watch, expand);
+        return tui::run(&file, power, watch, expand);
     }
     if watch {
         return Err(Error::usage("--watch requires TUI mode (--tui or no arguments)"));
@@ -136,10 +137,10 @@ fn run() -> Result<(), Error> {
     if expand {
         return Err(Error::usage("--expand requires TUI mode (--tui or no arguments)"));
     }
-    if file == "-" && recursive {
+    if stdin_image && recursive {
         return Err(Error::usage("--recursive cannot be used with <file> - (stdin)"));
     }
-    if file == "-" && sets.iter().any(|set| set == "-") {
+    if stdin_image && sets.iter().any(|set| set.as_os_str() == "-") {
         return Err(Error::usage("stdin cannot serve both <file> and --set at once"));
     }
 
@@ -160,17 +161,17 @@ fn run() -> Result<(), Error> {
     let output = match output.as_deref() {
         // A stdin write has no in-place target: like the piped example in
         // `02-cli-interface.md`, the result goes to stdout by default.
-        None if file == "-" && writing && !dry_run => Output::Stdout,
+        None if stdin_image && writing && !dry_run => Output::Stdout,
         None => Output::InPlace,
-        Some("-") => Output::Stdout,
-        Some(path) => Output::Path(path.to_string()),
+        Some(path) if path.as_os_str() == "-" => Output::Stdout,
+        Some(path) => Output::Path(path.to_path_buf()),
     };
 
-    if file == "-" {
+    if stdin_image {
         let bytes = read_input(&file)?;
         return run_single("<stdin>", None, &bytes, operation, output, dry_run);
     }
-    let root = std::path::Path::new(&file);
+    let root = file.as_path();
     if matches!(std::fs::metadata(root), Ok(kind) if kind.is_dir()) {
         if !matches!(output, Output::InPlace) {
             return Err(Error::usage("--output cannot be used with a directory"));
@@ -178,7 +179,7 @@ fn run() -> Result<(), Error> {
         return run_batch(root, recursive, operation, dry_run);
     }
     let bytes = read_input(&file)?;
-    run_single(&format!("'{file}'"), Some(root), &bytes, operation, output, dry_run)
+    run_single(&format!("'{}'", file.display()), Some(root), &bytes, operation, output, dry_run)
 }
 
 fn run_single(display: &str, in_place: Option<&std::path::Path>, bytes: &[u8], operation: Operation, output: Output, dry_run: bool) -> Result<(), Error> {
@@ -214,7 +215,7 @@ fn finish_write(in_place: Option<&std::path::Path>, output: Output, source: &[u8
             None => unreachable!("stdin writes always resolve to --output -"),
             Some(path) => write::write_atomic(path, &outcome.bytes),
         },
-        Output::Path(path) => write::write_atomic(std::path::Path::new(&path), &outcome.bytes),
+        Output::Path(path) => write::write_atomic(&path, &outcome.bytes),
         Output::Stdout => write::write_stdout(&outcome.bytes),
     }
 }
@@ -375,17 +376,26 @@ fn apply_batch_write(path: &std::path::Path, op: &BatchOp) -> Result<(), Error> 
 }
 
 /// Resolve one `--set` argument to its payload text: `-` reads stdin, `@<path>`
-/// reads a file, anything else is an inline JSON5 string.
-fn resolve_payload(set: &str) -> Result<String, Error> {
+/// reads a file, anything else is an inline JSON5 string. The payload path
+/// keeps its raw bytes, so non-UTF-8 file names work as `--set @...` sources.
+fn resolve_payload(set: &std::ffi::OsStr) -> Result<String, Error> {
+    #[cfg(unix)]
+    use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
     if set == "-" {
         let mut text = String::new();
         std::io::stdin().read_to_string(&mut text).map_err(|err| Error::runtime(format!("cannot read --set payload from stdin: {err}")))?;
         return Ok(text);
     }
-    if let Some(path) = set.strip_prefix('@') {
+    #[cfg(unix)]
+    if let Some(path_bytes) = set.as_bytes().strip_prefix(b"@") {
+        let path = std::path::PathBuf::from(std::ffi::OsString::from_vec(path_bytes.to_vec()));
+        return std::fs::read_to_string(&path).map_err(|err| Error::runtime(format!("cannot read --set payload file '{}': {err}", path.display())));
+    }
+    #[cfg(not(unix))]
+    if let Some(path) = set.to_str().and_then(|set| set.strip_prefix('@')) {
         return std::fs::read_to_string(path).map_err(|err| Error::runtime(format!("cannot read --set payload file '{path}': {err}")));
     }
-    Ok(set.to_string())
+    set.to_str().map(str::to_string).ok_or_else(|| Error::runtime("invalid --set JSON: argument is not valid UTF-8"))
 }
 
 fn print_json(value: &serde_json::Value) -> Result<(), Error> {
@@ -394,13 +404,13 @@ fn print_json(value: &serde_json::Value) -> Result<(), Error> {
     write::write_stdout(json.as_bytes())
 }
 
-fn read_input(file: &str) -> Result<Vec<u8>, Error> {
-    if file == "-" {
+fn read_input(path: &std::path::Path) -> Result<Vec<u8>, Error> {
+    if path.as_os_str() == "-" {
         let mut bytes = Vec::new();
         std::io::stdin().read_to_end(&mut bytes).map_err(|err| Error::runtime(format!("cannot read <stdin>: {err}")))?;
         return Ok(bytes);
     }
-    std::fs::read(file).map_err(|err| Error::runtime(format!("cannot read '{file}': {err}")))
+    std::fs::read(path).map_err(|err| Error::runtime(format!("cannot read '{}': {err}", path.display())))
 }
 
 fn print_help() -> Result<(), Error> {

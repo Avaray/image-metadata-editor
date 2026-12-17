@@ -347,6 +347,28 @@ fn png_user_comment_surfaces_and_survives_unrelated_edits() {
 }
 
 #[test]
+#[cfg(unix)]
+fn paths_with_non_utf8_names_work() {
+    use std::os::unix::ffi::OsStringExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(std::ffi::OsString::from_vec(b"bad\xff.jpg".to_vec()));
+    std::fs::copy(fixture("photo.jpg"), &path).unwrap();
+    assert_eq!(read_json(&path)["exif"]["Make"], json!("TestMake"));
+
+    let out = dir.path().join(std::ffi::OsString::from_vec(b"out\xff.jpg".to_vec()));
+    run_ime().arg(&path).arg("--set").arg(r#"{"exif": {"Make": "NonUtf8"}}"#).arg("--output").arg(&out).assert().success();
+    assert_eq!(read_json(&out)["exif"]["Make"], json!("NonUtf8"));
+
+    // A non-UTF-8 payload file via --set @... works too.
+    let payload_path = dir.path().join(std::ffi::OsString::from_vec(b"payload\xff.json".to_vec()));
+    std::fs::write(&payload_path, r#"{"exif": {"Make": "ViaAtFile"}}"#).unwrap();
+    let mut at_arg = std::ffi::OsString::from_vec(b"@".to_vec());
+    at_arg.push(&payload_path);
+    run_ime().arg(&path).arg("--set").arg(&at_arg).assert().success();
+    assert_eq!(read_json(&path)["exif"]["Make"], json!("ViaAtFile"));
+}
+
+#[test]
 fn output_to_missing_directory_reports_the_io_error() {
     let (_dir, path) = work_copy("photo.jpg");
     let missing = path.parent().unwrap().join("nope").join("out.jpg");
