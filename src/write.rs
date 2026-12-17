@@ -253,8 +253,11 @@ fn image_data(bytes: &[u8], format: ImageFormat) -> Result<Vec<u8>, Error> {
 
 /// Write bytes to `dest` atomically: a temp file in the same directory,
 /// then a rename over the destination. The destination is never left
-/// partially written.
+/// partially written. A symlinked destination is resolved first, so the
+/// rename replaces the link's target file and the link itself survives.
 pub fn write_atomic(dest: &Path, bytes: &[u8]) -> Result<(), Error> {
+    let resolved = resolve_symlink(dest);
+    let dest = resolved.as_path();
     let parent = dest.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let pid = std::process::id();
     let mut last_err: Option<std::io::Error> = None;
@@ -285,6 +288,29 @@ pub fn write_atomic(dest: &Path, bytes: &[u8]) -> Result<(), Error> {
         Some(err) => Err(Error::runtime(format!("cannot write to '{}': {err}", dest.display()))),
         None => Err(Error::runtime(format!("cannot write to '{}': no free temporary name", dest.display()))),
     }
+}
+
+/// Follow a symlink chain at `dest` to the file it ultimately points at,
+/// resolving relative targets against their link's directory. Returns `dest`
+/// unchanged when it is not a symlink or a link cannot be read.
+fn resolve_symlink(dest: &Path) -> std::path::PathBuf {
+    let mut current = dest.to_path_buf();
+    for _ in 0..40 {
+        let Ok(metadata) = std::fs::symlink_metadata(&current) else { break };
+        if !metadata.file_type().is_symlink() {
+            break;
+        }
+        let Ok(target) = std::fs::read_link(&current) else { break };
+        current = if target.is_absolute() {
+            target
+        } else {
+            match current.parent() {
+                Some(parent) => parent.join(&target),
+                None => target,
+            }
+        };
+    }
+    current
 }
 
 /// Move `temp` over `dest`. Unix `rename` replaces atomically; Windows needs

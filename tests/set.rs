@@ -236,6 +236,28 @@ fn set_preserves_xmp_app1_segment_before_exif() {
 }
 
 #[test]
+#[cfg(unix)]
+fn set_through_symlink_modifies_target_and_keeps_link() {
+    let (dir, real) = work_copy("photo.jpg");
+    let link = dir.path().join("link.jpg");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    run_ime().arg(&link).arg("--set").arg(r#"{"exif": {"Make": "ViaLink"}}"#).assert().success();
+    assert!(link.is_symlink(), "the symlink itself must survive the write");
+    assert_eq!(read_json(&real)["exif"]["Make"], Value::String("ViaLink".to_string()));
+}
+
+#[test]
+#[cfg(unix)]
+fn output_through_symlink_modifies_target_and_keeps_link() {
+    let (dir, real) = work_copy("photo.jpg");
+    let link = dir.path().join("out-link.jpg");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    run_ime().arg(&real).arg("--set").arg(r#"{"exif": {"Make": "OutLink"}}"#).arg("--output").arg(&link).assert().success();
+    assert!(link.is_symlink(), "the symlink itself must survive the write");
+    assert_eq!(read_json(&real)["exif"]["Make"], Value::String("OutLink".to_string()));
+}
+
+#[test]
 fn output_to_missing_directory_reports_the_io_error() {
     let (_dir, path) = work_copy("photo.jpg");
     let missing = path.parent().unwrap().join("nope").join("out.jpg");
