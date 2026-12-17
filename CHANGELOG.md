@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-17
+
+### Added
+- **PNG `UserComment` support**: PNG files carrying an EXIF `UserComment` tag (e.g. produced by a format converter) now expose it as `custom.UserComment`, like JPEG/WebP, and the payload is preserved across unrelated EXIF edits instead of being silently dropped by the encoder.
+- **Non-UTF-8 path support**: file arguments, `--output`, and `--set @file` now keep the raw filename bytes instead of lossy UTF-8 replacement characters.
+- **Unknown-tag warnings**: writes that rewrite EXIF now warn when EXIF tags the encoder does not recognize are dropped (stderr for the CLI, status line in the TUI).
+- **TUI power mode completion**: `--power` now also saves every valid edit immediately, in addition to skipping confirmations and auto-saving on quit.
+
+### Fixed
+- **JPEG XMP handling**: files whose first `APP1` segment is an XMP packet now read and write correctly instead of failing, and XMP segments survive `--set` operations.
+- **Symlinked destinations**: in-place writes, `--output`, and batch writes through a symlink now modify the target file and preserve the link itself.
+- **TUI reliability**: failed preview loads no longer leave the previous file active for save/wipe (and their error is no longer masked by the placeholder); file search jumps respect unsaved changes; deleting an embedded JSON document removes its key instead of writing literal `null` text; clipboard copies retain the selection and no longer print arboard warnings onto the screen; overlay dialogs follow the panel frame spacing rules (spaced titles, content inset from the borders); the Right arrow on the `..` entry is now a no-op (Enter still goes up).
+- **Rational validation**: out-of-range unsigned rational components are now rejected instead of silently wrapping to a different value.
+- **Windows atomic writes**: the write path now relies on `std::fs::rename` replacing the destination on Windows too, closing a window where a failed rename could lose the original file entirely.
+
 ## [2.0.0] - 2026-10-05
 
 ### Added
