@@ -64,6 +64,7 @@ fn run() -> Result<(), Error> {
     let mut validate = false;
     let mut list_tags = false;
     let mut info = false;
+    let mut backup = false;
     let mut select: Vec<String> = Vec::new();
     let mut no_exif = false;
     let mut no_custom = false;
@@ -99,6 +100,7 @@ fn run() -> Result<(), Error> {
             lexopt::Arg::Long("validate") => validate = true,
             lexopt::Arg::Long("list-tags") => list_tags = true,
             lexopt::Arg::Long("info") => info = true,
+            lexopt::Arg::Long("backup") => backup = true,
             lexopt::Arg::Long("select") => {
                 let value = parser.value().map_err(|_| Error::usage("--select requires a comma-separated path list"))?;
                 for part in value.to_string_lossy().split(',') {
@@ -145,6 +147,9 @@ fn run() -> Result<(), Error> {
     }
     if dry_run && !writing {
         return Err(Error::usage("--dry-run requires --set or --wipe"));
+    }
+    if backup && !writing {
+        return Err(Error::usage("--backup requires --set or --wipe"));
     }
     if diff && !writing {
         return Err(Error::usage("--diff requires --set or --wipe"));
@@ -298,21 +303,21 @@ fn run() -> Result<(), Error> {
 
     if stdin_image {
         let bytes = read_input(&file)?;
-        return run_single_reported("<stdin>", "<stdin>", None, &bytes, operation, output, dry_run, diff, report.as_deref(), &projection);
+        return run_single_reported("<stdin>", "<stdin>", None, &bytes, operation, output, dry_run, diff, report.as_deref(), &projection, backup);
     }
     let root = file.as_path();
     if matches!(std::fs::metadata(root), Ok(kind) if kind.is_dir()) {
         if !matches!(output, Output::InPlace) {
             return Err(Error::usage("--output cannot be used with a directory"));
         }
-        return run_batch(root, recursive, operation, dry_run, diff, report.as_deref(), &projection);
+        return run_batch(root, recursive, operation, dry_run, diff, report.as_deref(), &projection, backup);
     }
     let bytes = read_input(&file)?;
-    run_single_reported(&format!("'{}'", file.display()), &file.display().to_string(), Some(root), &bytes, operation, output, dry_run, diff, report.as_deref(), &projection)
+    run_single_reported(&format!("'{}'", file.display()), &file.display().to_string(), Some(root), &bytes, operation, output, dry_run, diff, report.as_deref(), &projection, backup)
 }
 
 /// Run one file and report `(changed, dropped_unknown_tags)` for `--report`.
-fn run_single(display: &str, in_place: Option<&std::path::Path>, bytes: &[u8], operation: Operation, output: Output, dry_run: bool, diff: bool, projection: &Projection) -> Result<(bool, usize), Error> {
+fn run_single(display: &str, in_place: Option<&std::path::Path>, bytes: &[u8], operation: Operation, output: Output, dry_run: bool, diff: bool, projection: &Projection, backup: bool) -> Result<(bool, usize), Error> {
     let detected = format::detect(bytes).ok_or_else(|| Error::runtime(format!("unsupported image format in {display}: expected PNG, JPEG, or WebP (detected by magic bytes)")))?;
     match operation {
         Operation::Read => {
@@ -328,7 +333,7 @@ fn run_single(display: &str, in_place: Option<&std::path::Path>, bytes: &[u8], o
             if dry_run || diff {
                 finish_dry_run(bytes, &outcome, detected, diff)?;
             } else {
-                finish_write(in_place, output, bytes, outcome, detected)?;
+                finish_write(in_place, output, bytes, outcome, detected, backup)?;
             }
             Ok(summary)
         }
@@ -343,7 +348,7 @@ fn run_single(display: &str, in_place: Option<&std::path::Path>, bytes: &[u8], o
             if dry_run || diff {
                 finish_dry_run(bytes, &outcome, detected, diff)?;
             } else {
-                finish_write(in_place, output, bytes, outcome, detected)?;
+                finish_write(in_place, output, bytes, outcome, detected, backup)?;
             }
             Ok(summary)
         }
@@ -353,8 +358,8 @@ fn run_single(display: &str, in_place: Option<&std::path::Path>, bytes: &[u8], o
 /// Run a single file and, when `--report` was requested, write a
 /// one-entry report document describing the outcome (also on failure,
 /// best-effort, before the original error propagates).
-fn run_single_reported(display: &str, report_path: &str, in_place: Option<&std::path::Path>, bytes: &[u8], operation: Operation, output: Output, dry_run: bool, diff: bool, report: Option<&std::path::Path>, projection: &Projection) -> Result<(), Error> {
-    match run_single(display, in_place, bytes, operation, output, dry_run, diff, projection) {
+fn run_single_reported(display: &str, report_path: &str, in_place: Option<&std::path::Path>, bytes: &[u8], operation: Operation, output: Output, dry_run: bool, diff: bool, report: Option<&std::path::Path>, projection: &Projection, backup: bool) -> Result<(), Error> {
+    match run_single(display, in_place, bytes, operation, output, dry_run, diff, projection, backup) {
         Ok((changed, unknown_tags)) => {
             if let Some(report) = report {
                 write_report(report, &[ReportEntry { path: report_path.to_string(), status: "ok", changed, unknown_tags, error: None }])?;
@@ -482,7 +487,7 @@ fn write_report(path: &std::path::Path, entries: &[ReportEntry]) -> Result<(), E
 
 /// Verify the write result against the source, then route it to its
 /// destination. An unchanged in-place result skips the write entirely.
-fn finish_write(in_place: Option<&std::path::Path>, output: Output, source: &[u8], outcome: write::WriteOutcome, format: format::ImageFormat) -> Result<(), Error> {
+fn finish_write(in_place: Option<&std::path::Path>, output: Output, source: &[u8], outcome: write::WriteOutcome, format: format::ImageFormat, backup: bool) -> Result<(), Error> {
     let in_place_noop = !outcome.changed && matches!(output, Output::InPlace);
     if in_place_noop {
         return Ok(());
@@ -494,11 +499,33 @@ fn finish_write(in_place: Option<&std::path::Path>, output: Output, source: &[u8
             // Stdin writes always resolve to `Output::Stdout`, so an in-place
             // write with no path is unreachable by construction.
             None => unreachable!("stdin writes always resolve to --output -"),
-            Some(path) => write::write_atomic(path, &outcome.bytes),
+            Some(path) => {
+                if backup {
+                    backup_file(path)?;
+                }
+                write::write_atomic(path, &outcome.bytes)
+            }
         },
-        Output::Path(path) => write::write_atomic(&path, &outcome.bytes),
+        Output::Path(path) => {
+            // Only an existing destination has anything worth backing up.
+            if backup && path.exists() {
+                backup_file(&path)?;
+            }
+            write::write_atomic(&path, &outcome.bytes)
+        }
         Output::Stdout => write::write_stdout(&outcome.bytes),
     }
+}
+
+/// Copy `path` to `<path>.bak` before an in-place rewrite (`--backup`).
+/// Fails closed: when the copy cannot be made, the write is aborted so a
+/// requested backup is never silently skipped.
+fn backup_file(path: &std::path::Path) -> Result<(), Error> {
+    let mut backup_path = path.as_os_str().to_os_string();
+    backup_path.push(".bak");
+    let backup_path = std::path::PathBuf::from(backup_path);
+    std::fs::copy(path, &backup_path).map_err(|err| Error::runtime(format!("cannot create backup '{}': {err}", backup_path.display())))?;
+    Ok(())
 }
 
 /// A `--dry-run` write: verify the in-memory result exactly like a real write
@@ -594,18 +621,18 @@ fn warn_dropped_unknown(count: usize) {
     }
 }
 
-fn run_batch(dir: &std::path::Path, recursive: bool, operation: Operation, dry_run: bool, diff: bool, report: Option<&std::path::Path>, projection: &Projection) -> Result<(), Error> {
+fn run_batch(dir: &std::path::Path, recursive: bool, operation: Operation, dry_run: bool, diff: bool, report: Option<&std::path::Path>, projection: &Projection, backup: bool) -> Result<(), Error> {
     let entries = batch::collect(dir, recursive);
     match operation {
         Operation::Read => batch_read(&entries, report, projection),
         Operation::Validate(payloads) => batch_validate(&entries, &payloads, report),
         Operation::Set(payloads) => {
             let op = BatchOp::Set(&payloads);
-            if dry_run || diff { batch_dry_run(&entries, &op, diff, report) } else { batch_write(&entries, &op, report) }
+            if dry_run || diff { batch_dry_run(&entries, &op, diff, report) } else { batch_write(&entries, &op, report, backup) }
         }
         Operation::Wipe => {
             let op = BatchOp::Wipe;
-            if dry_run || diff { batch_dry_run(&entries, &op, diff, report) } else { batch_write(&entries, &op, report) }
+            if dry_run || diff { batch_dry_run(&entries, &op, diff, report) } else { batch_write(&entries, &op, report, backup) }
         }
     }
 }
@@ -742,7 +769,7 @@ fn batch_dry_run(entries: &[batch::Entry], op: &BatchOp, diff: bool, report: Opt
 /// A batch `--set`/`--wipe` modifies each supported file in place, with
 /// per-file progress on stderr and a final summary line. One file's failure
 /// never stops the batch; any failure means exit `1` after the summary.
-fn batch_write(entries: &[batch::Entry], op: &BatchOp, report: Option<&std::path::Path>) -> Result<(), Error> {
+fn batch_write(entries: &[batch::Entry], op: &BatchOp, report: Option<&std::path::Path>, backup: bool) -> Result<(), Error> {
     let total = entries.len();
     let mut succeeded = 0usize;
     let mut errors = 0usize;
@@ -757,7 +784,7 @@ fn batch_write(entries: &[batch::Entry], op: &BatchOp, report: Option<&std::path
             }
             batch::Entry::Work { path } => {
                 let display = path.display().to_string();
-                match apply_batch_write(path, op) {
+                match apply_batch_write(path, op, backup) {
                     Ok((changed, unknown_tags)) => {
                         eprintln!("[{n}/{total}] OK {display}");
                         if unknown_tags > 0 {
@@ -829,7 +856,7 @@ fn dry_run_batch_file(path: &std::path::Path, op: &BatchOp, diff: bool) -> Resul
     Ok((value, summary.0, summary.1))
 }
 
-fn apply_batch_write(path: &std::path::Path, op: &BatchOp) -> Result<(bool, usize), Error> {
+fn apply_batch_write(path: &std::path::Path, op: &BatchOp, backup: bool) -> Result<(bool, usize), Error> {
     let bytes = std::fs::read(path).map_err(|err| Error::runtime(format!("cannot read file: {err}")))?;
     let detected = format::detect(&bytes).ok_or_else(|| Error::runtime("unsupported image format: expected PNG, JPEG, or WebP (detected by magic bytes)"))?;
     let outcome = match op {
@@ -841,6 +868,9 @@ fn apply_batch_write(path: &std::path::Path, op: &BatchOp) -> Result<(bool, usiz
     }
     let summary = (outcome.changed, outcome.unknown_tags);
     write::verify(&bytes, &outcome.bytes, detected)?;
+    if backup {
+        backup_file(path)?;
+    }
     write::write_atomic(path, &outcome.bytes)?;
     Ok(summary)
 }
@@ -885,7 +915,7 @@ fn read_input(path: &std::path::Path) -> Result<Vec<u8>, Error> {
 
 fn print_help() -> Result<(), Error> {
     let text = format!(
-        "ime {} — read, write, and wipe metadata in PNG, JPEG, and WebP files.\n\nUsage:\n  ime <file>                          Print all metadata as JSON to stdout (use - for stdin)\n  ime <file> --info                   Print file facts (format, size, dimensions, tag counts)\n  ime <dir> [--recursive]             Print {{\"<path>\": <metadata>}} for every image in the directory\n  ime <file|dir> --set <JSON>         Merge a JSON object into the metadata (repeatable)\n  ime <file|dir> --wipe               Remove all metadata\n  ime <file|dir> --set <JSON> --dry-run  Print the would-be result without writing anything\n  ime <file> --set <JSON> -o <path>   Write the result to <path> instead (use - for stdout)\n  ime [--tui] [<path>]                Open the interactive TUI (default directory: current)\n  ime --help                          Print this help and exit\n  ime --version                       Print the version number and exit\n\n<JSON> is inline JSON5, - (read the payload from stdin), or @<path> (read it from a file).\n--set and --wipe are mutually exclusive; --output works on a single file only.\nWith stdin input and no --output, write results go to stdout.\n--power skips TUI confirmations; --watch live-refreshes the TUI file list.\n--expand (-x) shows object keys / array items inline in the metadata panel.\nReads accept --select <path,...> (dotted paths to keep), --no-exif, --no-custom,\nand --truncate <chars> (cut long strings) to shrink the printed JSON.\n",
+        "ime {} — read, write, and wipe metadata in PNG, JPEG, and WebP files.\n\nUsage:\n  ime <file>                          Print all metadata as JSON to stdout (use - for stdin)\n  ime <file> --info                   Print file facts (format, size, dimensions, tag counts)\n  ime <dir> [--recursive]             Print {{\"<path>\": <metadata>}} for every image in the directory\n  ime <file|dir> --set <JSON>         Merge a JSON object into the metadata (repeatable)\n  ime <file|dir> --wipe               Remove all metadata\n  ime <file|dir> --set <JSON> --dry-run  Print the would-be result without writing anything\n  ime <file> --set <JSON> -o <path>   Write the result to <path> instead (use - for stdout)\n  ime [--tui] [<path>]                Open the interactive TUI (default directory: current)\n  ime --help                          Print this help and exit\n  ime --version                       Print the version number and exit\n\n<JSON> is inline JSON5, - (read the payload from stdin), or @<path> (read it from a file).\n--set and --wipe are mutually exclusive; --output works on a single file only.\nWith stdin input and no --output, write results go to stdout.\n--power skips TUI confirmations; --watch live-refreshes the TUI file list.\n--expand (-x) shows object keys / array items inline in the metadata panel.\nReads accept --select <path,...> (dotted paths to keep), --no-exif, --no-custom,\nand --truncate <chars> (cut long strings) to shrink the printed JSON.\n--backup copies each rewritten file to <file>.bak before --set/--wipe writes it.\n",
         env!("CARGO_PKG_VERSION")
     );
     write::write_stdout(text.as_bytes())

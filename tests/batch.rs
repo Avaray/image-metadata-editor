@@ -24,6 +24,17 @@ fn work_dir(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
 }
 
 #[test]
+fn batch_backup_writes_dot_bak_next_to_each_rewritten_file() {
+    let (_dir, root) = work_dir(&[("photo.jpg", "a.jpg"), ("photo.png", "b.png")]);
+    let a_before = std::fs::read(root.join("a.jpg")).unwrap();
+    let b_before = std::fs::read(root.join("b.png")).unwrap();
+    run_ime().arg(&root).arg("--set").arg(r#"{"exif": {"Make": "BatchBackup"}}"#).arg("--backup").assert().success();
+    assert_eq!(std::fs::read(root.join("a.jpg.bak")).unwrap(), a_before);
+    assert_eq!(std::fs::read(root.join("b.png.bak")).unwrap(), b_before);
+    assert_eq!(read_json(&root.join("a.jpg"))["exif"]["Make"], "BatchBackup");
+}
+
+#[test]
 fn batch_write_report_captures_per_file_results() {
     let (_dir, root) = work_dir(&[("photo.jpg", "good.jpg"), ("corrupt.jpg", "bad.jpg"), ("bare.png", "note.txt")]);
     let report = root.join("report.json");

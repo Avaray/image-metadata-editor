@@ -6,6 +6,17 @@ use serde_json::Value;
 use common::{read_json, run_ime, work_copy};
 
 #[test]
+fn wipe_backup_keeps_original_bytes() {
+    let (_dir, path) = work_copy("photo.jpg");
+    let before = std::fs::read(&path).unwrap();
+    run_ime().arg(&path).arg("--wipe").arg("--backup").assert().success();
+    let mut bak = path.as_os_str().to_os_string();
+    bak.push(".bak");
+    assert_eq!(std::fs::read(std::path::PathBuf::from(bak)).unwrap(), before, ".bak must hold the pre-wipe bytes");
+    assert_eq!(read_json(&path), Value::Object(Default::default()));
+}
+
+#[test]
 fn wipe_empties_metadata() {
     for name in ["photo.png", "photo.jpg", "photo.webp", "ancillary.png", "extra.jpg", "meta.webp", "anim.webp"] {
         let (_dir, path) = work_copy(name);

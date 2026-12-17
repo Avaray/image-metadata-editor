@@ -9,6 +9,12 @@ fn stdout_json(output: &std::process::Output) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+fn backup_path(path: &std::path::Path) -> std::path::PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(".bak");
+    std::path::PathBuf::from(os)
+}
+
 fn photo_names() -> [&'static str; 3] {
     ["photo.png", "photo.jpg", "photo.webp"]
 }
@@ -45,6 +51,39 @@ fn diff_shows_only_changes_and_writes_nothing() {
 
     run_ime().arg(&path).arg("--diff").assert().failure().code(2);
     run_ime().arg(&path).arg("--set").arg(r#"{"exif": {"Make": "X"}}"#).arg("--diff").arg("--output").arg("x.jpg").assert().failure().code(2);
+}
+
+#[test]
+fn backup_copies_original_before_in_place_set() {
+    let (_dir, path) = work_copy("photo.jpg");
+    let before = std::fs::read(&path).unwrap();
+    run_ime().arg(&path).arg("--set").arg(r#"{"exif": {"Make": "BackupMake"}}"#).arg("--backup").assert().success();
+    assert_eq!(std::fs::read(backup_path(&path)).unwrap(), before, ".bak must hold the pre-write bytes");
+    assert_eq!(read_json(&path)["exif"]["Make"], json!("BackupMake"));
+
+    // A no-op in-place set rewrites nothing, so it must not leave a .bak.
+    let (_dir, path) = work_copy("photo.jpg");
+    run_ime().arg(&path).arg("--set").arg(r#"{"exif": {"Make": "TestMake"}}"#).arg("--backup").assert().success();
+    assert!(!backup_path(&path).exists(), "unchanged file must not get a .bak");
+}
+
+#[test]
+fn backup_skips_dry_run_and_backs_up_existing_output() {
+    let (_dir, path) = work_copy("photo.jpg");
+    let before = std::fs::read(&path).unwrap();
+    run_ime().arg(&path).arg("--set").arg(r#"{"exif": {"Make": "DryMake"}}"#).arg("--dry-run").arg("--backup").assert().success();
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert!(!backup_path(&path).exists(), "--dry-run must not create a .bak");
+
+    run_ime().arg(&path).arg("--backup").assert().failure().code(2);
+
+    // With --output, the file backed up is the overwritten destination.
+    let out = path.with_extension("out.jpg");
+    std::fs::write(&out, b"previous output").unwrap();
+    run_ime().arg(&path).arg("--set").arg(r#"{"exif": {"Make": "OutMake"}}"#).arg("--output").arg(&out).arg("--backup").assert().success();
+    assert_eq!(std::fs::read(backup_path(&out)).unwrap(), b"previous output");
+    assert!(!backup_path(&path).exists(), "source is not rewritten with --output");
+    assert_eq!(read_json(&path)["exif"]["Make"], json!("TestMake"));
 }
 
 #[test]
