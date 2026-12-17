@@ -53,7 +53,7 @@ ime [--tui] [<path>]         Open the interactive TUI (defaults to current direc
 | `--output <path>` | `-o` | Write the result to `<path>` instead of in-place (`-` for stdout) |
 | `--recursive` | `-r` | Recursively process subdirectories when a directory is provided |
 | `--tui` | `-t` | Open the interactive terminal UI for the given path |
-| `--power` | `-p` | TUI power mode: skip confirmations and auto-save on quit |
+| `--power` | `-p` | TUI power mode: skip confirmations, save edits immediately, and auto-save on quit |
 | `--watch` | | TUI-only: live-refresh the file list as files change |
 | `--expand` | `-x` | TUI-only: show inline branch previews in the metadata panel |
 | `--version` | `-v` | Print the semver version number and exit |
@@ -84,7 +84,7 @@ ime photo.jpg
 }
 ```
 
-The `custom` shape is format-dependent: JPEG/WebP expose the single `UserComment` slot, while PNG exposes every native text chunk under `PngText.<keyword>` (e.g. `custom.PngText.workflow` for a ComfyUI file).
+The `custom` shape is format-dependent: JPEG/WebP expose the single `UserComment` slot, while PNG exposes every native text chunk under `PngText.<keyword>` (e.g. `custom.PngText.workflow` for a ComfyUI file) and additionally surfaces an EXIF `UserComment` tag, when present, under the same `UserComment` key.
 
 Values keep their native EXIF shape: rationals stay as `"numerator/denominator"` strings, dates stay as `"YYYY:MM:DD HH:MM:SS"`, and GPS coordinates stay as degree/minute/second triplets. A string value that itself holds a JSON object or array (such as an embedded ComfyUI `workflow` document) is parsed and shown as nested JSON.
 
@@ -168,6 +168,7 @@ ime photo.jpg -t     # open with a file pre-selected
 | `c`, `Ctrl+C` | Copy a value / copy a path |
 | `r` | Re-scan the current directory |
 | `Ctrl+S` | Commit in-memory edits to disk |
+| `Ctrl+D` | Discard in-memory edits and reload from disk |
 | `F1` | Help overlay (keybindings & project info) |
 | `q` | Quit |
 
