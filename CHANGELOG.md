@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **File facts**: `--info` prints format, size, header dimensions (PNG/WebP/JPEG headers, `null` when absent), and metadata tag counts as JSON without dumping the tags themselves.
 - **Write backups**: `--backup` copies each file about to be rewritten to `<file>.bak` before `--set`/`--wipe` writes it (including batch runs and overwritten `--output` destinations); `--dry-run`/`--diff` and no-op writes create no backup.
 
+### Changed
+- **Release pipeline reliability**: releases are now assembled as unpublished drafts and go public only once every platform binary is attached; a scheduled watchdog re-runs just the failed builds when a builder never starts (e.g. during macOS runner shortages), spaced at least 3 hours apart and capped at 6 attempts. A draft superseded by a newer version is discarded instead of published, so an older version can never take over the npm `latest` tag.
+
 ### Fixed
 - **JPEG XMP handling**: files whose first `APP1` segment is an XMP packet now read and write correctly instead of failing, and XMP segments survive `--set` operations.
 - **Symlinked destinations**: in-place writes, `--output`, and batch writes through a symlink now modify the target file and preserve the link itself.
