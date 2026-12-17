@@ -112,7 +112,20 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
       - name: Build binary
-        run: cargo build --release --target x86_64-unknown-linux-musl
+        id: build
+        run: |
+          START=$(date +%s)
+          cargo build --release --target x86_64-unknown-linux-musl
+          echo "elapsed=$(( $(date +%s) - START ))" >> "$GITHUB_OUTPUT"
+
+      - name: Report build time
+        run: |
+          ELAPSED=${{ steps.build.outputs.elapsed }}
+          echo "### ⏱ Build time" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Target | Time (mm:ss) |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| --- | --- |" >> "$GITHUB_STEP_SUMMARY"
+          printf '| %s | %02d:%02d |\n' "x86_64-unknown-linux-musl" "$(( ELAPSED / 60 ))" "$(( ELAPSED % 60 ))" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Rename binary for upload
         run: mv target/x86_64-unknown-linux-musl/release/ime target/x86_64-unknown-linux-musl/release/ime-linux-amd64
@@ -161,7 +174,20 @@ jobs:
         run: pip install cargo-zigbuild --break-system-packages
 
       - name: Build binary
-        run: cargo zigbuild --release --target ${{ matrix.target }}
+        id: build
+        run: |
+          START=$(date +%s)
+          cargo zigbuild --release --target ${{ matrix.target }}
+          echo "elapsed=$(( $(date +%s) - START ))" >> "$GITHUB_OUTPUT"
+
+      - name: Report build time
+        run: |
+          ELAPSED=${{ steps.build.outputs.elapsed }}
+          echo "### ⏱ Build time" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Target | Time (mm:ss) |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| --- | --- |" >> "$GITHUB_STEP_SUMMARY"
+          printf '| %s | %02d:%02d |\n' "${{ matrix.target }}" "$(( ELAPSED / 60 ))" "$(( ELAPSED % 60 ))" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Rename binary for upload
         run: mv target/${{ matrix.target }}/release/ime target/${{ matrix.target }}/release/${{ matrix.artifact }}
@@ -201,7 +227,20 @@ jobs:
           key: ${{ matrix.target }}
 
       - name: Build binary
-        run: cargo build --release --target ${{ matrix.target }}
+        id: build
+        run: |
+          START=$(date +%s)
+          cargo build --release --target ${{ matrix.target }}
+          echo "elapsed=$(( $(date +%s) - START ))" >> "$GITHUB_OUTPUT"
+
+      - name: Report build time
+        run: |
+          ELAPSED=${{ steps.build.outputs.elapsed }}
+          echo "### ⏱ Build time" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Target | Time (mm:ss) |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| --- | --- |" >> "$GITHUB_STEP_SUMMARY"
+          printf '| %s | %02d:%02d |\n' "${{ matrix.target }}" "$(( ELAPSED / 60 ))" "$(( ELAPSED % 60 ))" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Rename binary for upload
         run: mv target/${{ matrix.target }}/release/ime target/${{ matrix.target }}/release/${{ matrix.artifact }}
@@ -238,8 +277,22 @@ jobs:
           key: ${{ matrix.target }}
 
       - name: Build binary
+        id: build
         shell: bash
-        run: cargo build --release --target ${{ matrix.target }}
+        run: |
+          START=$(date +%s)
+          cargo build --release --target ${{ matrix.target }}
+          echo "elapsed=$(( $(date +%s) - START ))" >> "$GITHUB_OUTPUT"
+
+      - name: Report build time
+        shell: bash
+        run: |
+          ELAPSED=${{ steps.build.outputs.elapsed }}
+          echo "### ⏱ Build time" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Target | Time (mm:ss) |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| --- | --- |" >> "$GITHUB_STEP_SUMMARY"
+          printf '| %s | %02d:%02d |\n' "${{ matrix.target }}" "$(( ELAPSED / 60 ))" "$(( ELAPSED % 60 ))" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Rename binary for upload
         shell: bash
