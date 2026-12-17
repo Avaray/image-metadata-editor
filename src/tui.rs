@@ -68,6 +68,13 @@ pub fn run(initial: &Path, power: bool, watch: bool, expand: bool) -> Result<(),
     let _ = terminal::disable_raw_mode();
     let _ = execute!(terminal.backend_mut(), terminal::LeaveAlternateScreen);
     let _ = terminal.show_cursor();
+    // Leak the clipboard instead of dropping it: a copy made just before
+    // quitting would otherwise make arboard print its "dropped very
+    // quickly" warning after the terminal has been restored. The process
+    // exits right after this, so nothing observable is lost.
+    if let Some(clipboard) = app.clipboard.take() {
+        std::mem::forget(clipboard);
+    }
     result
 }
 
@@ -101,6 +108,11 @@ fn event_loop(app: &mut App, terminal: &mut Terminal<CrosstermBackend<std::io::S
         app.pump_workers();
         app.pump_watch();
         app.tick();
+        if app.redraw_requested {
+            // Wipe the backend and reset the back buffer so the draw below
+            // repaints every cell, including any stray library output.
+            terminal.clear().map_err(|err| Error::runtime(format!("cannot draw TUI: {err}")))?;
+        }
         terminal.draw(|frame| tui_ui::render(app, frame)).map_err(|err| Error::runtime(format!("cannot draw TUI: {err}")))?;
         if event::poll(Duration::from_millis(100)).map_err(|err| Error::runtime(format!("cannot read terminal events: {err}")))? {
             match event::read().map_err(|err| Error::runtime(format!("cannot read terminal events: {err}")))? {
@@ -199,6 +211,13 @@ pub(crate) struct App {
     pub watcher: Option<WatchState>,
     pub watch_dirty: Option<Instant>,
     pub quit: bool,
+    /// Kept alive for the whole session: dropping the clipboard right after
+    /// a write loses the selection (and makes arboard print a warning onto
+    /// the terminal) on Linux/X11 and Wayland.
+    pub clipboard: Option<arboard::Clipboard>,
+    /// Set when a clipboard write may have printed stray output to the
+    /// terminal; the next frame must be a full redraw so it cannot stick.
+    pub redraw_requested: bool,
     scan_tx: mpsc::Sender<ScanResp>,
     scan_rx: mpsc::Receiver<ScanResp>,
     meta_tx: mpsc::Sender<MetaResp>,
@@ -242,6 +261,8 @@ impl App {
             watcher: None,
             watch_dirty: None,
             quit: false,
+            clipboard: None,
+            redraw_requested: false,
             scan_tx,
             scan_rx,
             meta_tx,
@@ -1001,9 +1022,24 @@ impl App {
     }
 
     fn copy_to_clipboard(&mut self, text: &str, label: &str) {
-        match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(text.to_string())) {
-            Ok(()) => self.set_status(label.to_string()),
-            Err(err) => self.set_status(format!("copy failed: {err}")),
+        self.redraw_requested = true;
+        // Lazily create and retain the clipboard: repeatedly creating and
+        // dropping it loses the selection on Linux and makes arboard print
+        // a "dropped very quickly" warning straight onto the TUI screen.
+        if self.clipboard.is_none() {
+            match arboard::Clipboard::new() {
+                Ok(clipboard) => self.clipboard = Some(clipboard),
+                Err(err) => {
+                    self.set_status(format!("copy failed: {err}"));
+                    return;
+                }
+            }
+        }
+        if let Some(clipboard) = self.clipboard.as_mut() {
+            match clipboard.set_text(text.to_string()) {
+                Ok(()) => self.set_status(label.to_string()),
+                Err(err) => self.set_status(format!("copy failed: {err}")),
+            }
         }
     }
 
@@ -1758,5 +1794,36 @@ mod tests {
 
         app.files_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(app.pending_dir.is_some(), "Enter on .. must navigate to the parent");
+    }
+
+    /// A successful copy must retain the clipboard instance (dropping it
+    /// right away loses the selection on Linux and makes arboard print a
+    /// warning onto the TUI screen), and must request a full redraw so any
+    /// stray library output cannot stick to the screen.
+    #[test]
+    fn successful_copy_retains_clipboard_and_requests_redraw() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(dir.path().to_path_buf(), None, false, false, false);
+        app.pending_dir = None;
+        app.copy_to_clipboard("hello", "Copied");
+        assert!(app.redraw_requested);
+        if app.status.as_deref() == Some("Copied") {
+            assert!(app.clipboard.is_some());
+        } else {
+            assert!(app.status.as_deref().is_some_and(|status| status.starts_with("copy failed")), "unexpected status: {:?}", app.status);
+        }
+    }
+
+    /// Rendering consumes a pending redraw request.
+    #[test]
+    fn render_consumes_redraw_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(dir.path().to_path_buf(), None, false, false, false);
+        app.pending_dir = None;
+        app.redraw_requested = true;
+        let backend = ratatui::backend::TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| crate::tui_ui::render(&mut app, frame)).unwrap();
+        assert!(!app.redraw_requested);
     }
 }

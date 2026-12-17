@@ -10,6 +10,13 @@ use crate::tui::{App, Focus, Overlay};
 
 pub fn render(app: &mut App, frame: &mut Frame) {
     let area = frame.area();
+    if app.redraw_requested {
+        // The event loop already wiped the backend; reset the frame too so
+        // this draw starts from a clean slate, then let the widgets below
+        // repaint everything.
+        frame.render_widget(ratatui::widgets::Clear, area);
+        app.redraw_requested = false;
+    }
     let rows = Layout::vertical([Constraint::Length(3), Constraint::Min(0), Constraint::Length(3)]).split(area);
     let panels = Layout::horizontal([Constraint::Percentage(35), Constraint::Percentage(65)]).split(rows[1]);
 
@@ -75,8 +82,8 @@ fn legend_text(app: &App) -> &'static str {
         };
     }
     match app.focus {
-        Focus::Files => "[←/→/↑/↓/] Navigate | [F1] Help | [q] Quit",
-        Focus::Meta => "[←/→/↑/↓/] Navigate | [Enter] Open/Edit | [e] Edit | [d] Delete | [/] Search | [w] Wipe | [F1] Help | [q] Quit",
+        Focus::Files => "[←/→/↑/↓] Navigate | [F1] Help | [q] Quit",
+        Focus::Meta => "[←/→/↑/↓] Navigate | [Enter] Open/Edit | [e] Edit | [d] Delete | [/] Search | [w] Wipe | [F1] Help | [q] Quit",
     }
 }
 
