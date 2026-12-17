@@ -47,7 +47,7 @@ fn batch_write_report_captures_per_file_results() {
     let by_path: std::collections::HashMap<&str, &Value> = document["results"].as_array().unwrap().iter().map(|entry| (entry["path"].as_str().unwrap(), entry)).collect();
     let good = by_path[key(&root, "bad.jpg").as_str()];
     assert_eq!(good["status"], "error");
-    assert!(good["error"].as_str().unwrap().len() > 0);
+    assert!(!good["error"].as_str().unwrap().is_empty());
     let good = by_path[key(&root, "good.jpg").as_str()];
     assert_eq!(good["status"], "ok");
     assert_eq!(good["changed"], true);

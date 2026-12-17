@@ -301,39 +301,51 @@ fn run() -> Result<(), Error> {
         Some(path) => Output::Path(path.to_path_buf()),
     };
 
+    let options = RunOptions { dry_run, diff, backup, projection: &projection, report: report.as_deref() };
     if stdin_image {
         let bytes = read_input(&file)?;
-        return run_single_reported("<stdin>", "<stdin>", None, &bytes, operation, output, dry_run, diff, report.as_deref(), &projection, backup);
+        return run_single_reported("<stdin>", "<stdin>", None, &bytes, operation, output, &options);
     }
     let root = file.as_path();
     if matches!(std::fs::metadata(root), Ok(kind) if kind.is_dir()) {
         if !matches!(output, Output::InPlace) {
             return Err(Error::usage("--output cannot be used with a directory"));
         }
-        return run_batch(root, recursive, operation, dry_run, diff, report.as_deref(), &projection, backup);
+        return run_batch(root, recursive, operation, &options);
     }
     let bytes = read_input(&file)?;
-    run_single_reported(&format!("'{}'", file.display()), &file.display().to_string(), Some(root), &bytes, operation, output, dry_run, diff, report.as_deref(), &projection, backup)
+    run_single_reported(&format!("'{}'", file.display()), &file.display().to_string(), Some(root), &bytes, operation, output, &options)
+}
+
+/// Options shared by the single-file and batch runners. `report` is only
+/// consumed by the reporting wrappers (`run_single_reported` and the batch
+/// entry points); the plain runners ignore it.
+struct RunOptions<'a> {
+    dry_run: bool,
+    diff: bool,
+    backup: bool,
+    projection: &'a Projection,
+    report: Option<&'a std::path::Path>,
 }
 
 /// Run one file and report `(changed, dropped_unknown_tags)` for `--report`.
-fn run_single(display: &str, in_place: Option<&std::path::Path>, bytes: &[u8], operation: Operation, output: Output, dry_run: bool, diff: bool, projection: &Projection, backup: bool) -> Result<(bool, usize), Error> {
+fn run_single(display: &str, in_place: Option<&std::path::Path>, bytes: &[u8], operation: Operation, output: Output, options: &RunOptions) -> Result<(bool, usize), Error> {
     let detected = format::detect(bytes).ok_or_else(|| Error::runtime(format!("unsupported image format in {display}: expected PNG, JPEG, or WebP (detected by magic bytes)")))?;
     match operation {
         Operation::Read => {
             let metadata = meta::read_metadata(bytes, detected)?;
             let mut value = metadata.to_value();
-            projection.apply(&mut value);
+            options.projection.apply(&mut value);
             print_json(&value)?;
             Ok((false, 0))
         }
         Operation::Set(payloads) => {
             let outcome = write::apply_set(bytes, detected, &payloads)?;
             let summary = (outcome.changed, outcome.unknown_tags);
-            if dry_run || diff {
-                finish_dry_run(bytes, &outcome, detected, diff)?;
+            if options.dry_run || options.diff {
+                finish_dry_run(bytes, &outcome, detected, options.diff)?;
             } else {
-                finish_write(in_place, output, bytes, outcome, detected, backup)?;
+                finish_write(in_place, output, bytes, outcome, detected, options.backup)?;
             }
             Ok(summary)
         }
@@ -345,10 +357,10 @@ fn run_single(display: &str, in_place: Option<&std::path::Path>, bytes: &[u8], o
         Operation::Wipe => {
             let outcome = write::apply_wipe(bytes, detected)?;
             let summary = (outcome.changed, outcome.unknown_tags);
-            if dry_run || diff {
-                finish_dry_run(bytes, &outcome, detected, diff)?;
+            if options.dry_run || options.diff {
+                finish_dry_run(bytes, &outcome, detected, options.diff)?;
             } else {
-                finish_write(in_place, output, bytes, outcome, detected, backup)?;
+                finish_write(in_place, output, bytes, outcome, detected, options.backup)?;
             }
             Ok(summary)
         }
@@ -358,16 +370,16 @@ fn run_single(display: &str, in_place: Option<&std::path::Path>, bytes: &[u8], o
 /// Run a single file and, when `--report` was requested, write a
 /// one-entry report document describing the outcome (also on failure,
 /// best-effort, before the original error propagates).
-fn run_single_reported(display: &str, report_path: &str, in_place: Option<&std::path::Path>, bytes: &[u8], operation: Operation, output: Output, dry_run: bool, diff: bool, report: Option<&std::path::Path>, projection: &Projection, backup: bool) -> Result<(), Error> {
-    match run_single(display, in_place, bytes, operation, output, dry_run, diff, projection, backup) {
+fn run_single_reported(display: &str, report_path: &str, in_place: Option<&std::path::Path>, bytes: &[u8], operation: Operation, output: Output, options: &RunOptions) -> Result<(), Error> {
+    match run_single(display, in_place, bytes, operation, output, options) {
         Ok((changed, unknown_tags)) => {
-            if let Some(report) = report {
+            if let Some(report) = options.report {
                 write_report(report, &[ReportEntry { path: report_path.to_string(), status: "ok", changed, unknown_tags, error: None }])?;
             }
             Ok(())
         }
         Err(err) => {
-            if let Some(report) = report {
+            if let Some(report) = options.report {
                 let _ = write_report(report, &[ReportEntry { path: report_path.to_string(), status: "error", changed: false, unknown_tags: 0, error: Some(err.to_string()) }]);
             }
             Err(err)
@@ -621,18 +633,18 @@ fn warn_dropped_unknown(count: usize) {
     }
 }
 
-fn run_batch(dir: &std::path::Path, recursive: bool, operation: Operation, dry_run: bool, diff: bool, report: Option<&std::path::Path>, projection: &Projection, backup: bool) -> Result<(), Error> {
+fn run_batch(dir: &std::path::Path, recursive: bool, operation: Operation, options: &RunOptions) -> Result<(), Error> {
     let entries = batch::collect(dir, recursive);
     match operation {
-        Operation::Read => batch_read(&entries, report, projection),
-        Operation::Validate(payloads) => batch_validate(&entries, &payloads, report),
+        Operation::Read => batch_read(&entries, options),
+        Operation::Validate(payloads) => batch_validate(&entries, &payloads, options),
         Operation::Set(payloads) => {
             let op = BatchOp::Set(&payloads);
-            if dry_run || diff { batch_dry_run(&entries, &op, diff, report) } else { batch_write(&entries, &op, report, backup) }
+            if options.dry_run || options.diff { batch_dry_run(&entries, &op, options) } else { batch_write(&entries, &op, options) }
         }
         Operation::Wipe => {
             let op = BatchOp::Wipe;
-            if dry_run || diff { batch_dry_run(&entries, &op, diff, report) } else { batch_write(&entries, &op, report, backup) }
+            if options.dry_run || options.diff { batch_dry_run(&entries, &op, options) } else { batch_write(&entries, &op, options) }
         }
     }
 }
@@ -640,7 +652,8 @@ fn run_batch(dir: &std::path::Path, recursive: bool, operation: Operation, dry_r
 /// A batch read prints the aggregated `{ "<path>": <metadata> }` object to
 /// stdout. Per-file failures go to stderr without stopping the batch; stdout
 /// stays pure JSON. Any failure means exit `1` once the batch completes.
-fn batch_read(entries: &[batch::Entry], report: Option<&std::path::Path>, projection: &Projection) -> Result<(), Error> {
+fn batch_read(entries: &[batch::Entry], options: &RunOptions) -> Result<(), Error> {
+    let report = options.report;
     let mut aggregated = serde_json::Map::new();
     let mut collected: Vec<ReportEntry> = Vec::new();
     let mut errors = 0u32;
@@ -655,7 +668,7 @@ fn batch_read(entries: &[batch::Entry], report: Option<&std::path::Path>, projec
                 let display = path.display().to_string();
                 match read_batch_file(path) {
                     Ok(mut value) => {
-                        projection.apply(&mut value);
+                        options.projection.apply(&mut value);
                         collected.push(ReportEntry { path: display.clone(), status: "ok", changed: false, unknown_tags: 0, error: None });
                         aggregated.insert(display, value);
                     }
@@ -680,7 +693,8 @@ fn batch_read(entries: &[batch::Entry], report: Option<&std::path::Path>, projec
 
 /// A batch `--dry-run` prints the same aggregated shape a batch read would,
 /// holding every file's would-be result; nothing is written to disk.
-fn batch_validate(entries: &[batch::Entry], payloads: &[merge::SetPayload], report: Option<&std::path::Path>) -> Result<(), Error> {
+fn batch_validate(entries: &[batch::Entry], payloads: &[merge::SetPayload], options: &RunOptions) -> Result<(), Error> {
+    let report = options.report;
     let mut aggregated = serde_json::Map::new();
     let mut collected: Vec<ReportEntry> = Vec::new();
     let mut errors = 0u32;
@@ -729,7 +743,8 @@ fn batch_validate(entries: &[batch::Entry], payloads: &[merge::SetPayload], repo
     Ok(())
 }
 
-fn batch_dry_run(entries: &[batch::Entry], op: &BatchOp, diff: bool, report: Option<&std::path::Path>) -> Result<(), Error> {
+fn batch_dry_run(entries: &[batch::Entry], op: &BatchOp, options: &RunOptions) -> Result<(), Error> {
+    let report = options.report;
     let mut aggregated = serde_json::Map::new();
     let mut collected: Vec<ReportEntry> = Vec::new();
     let mut errors = 0u32;
@@ -742,7 +757,7 @@ fn batch_dry_run(entries: &[batch::Entry], op: &BatchOp, diff: bool, report: Opt
             }
             batch::Entry::Work { path } => {
                 let display = path.display().to_string();
-                match dry_run_batch_file(path, op, diff) {
+                match dry_run_batch_file(path, op, options.diff) {
                     Ok((value, changed, unknown_tags)) => {
                         collected.push(ReportEntry { path: display.clone(), status: "ok", changed, unknown_tags, error: None });
                         aggregated.insert(display, value);
@@ -769,7 +784,8 @@ fn batch_dry_run(entries: &[batch::Entry], op: &BatchOp, diff: bool, report: Opt
 /// A batch `--set`/`--wipe` modifies each supported file in place, with
 /// per-file progress on stderr and a final summary line. One file's failure
 /// never stops the batch; any failure means exit `1` after the summary.
-fn batch_write(entries: &[batch::Entry], op: &BatchOp, report: Option<&std::path::Path>, backup: bool) -> Result<(), Error> {
+fn batch_write(entries: &[batch::Entry], op: &BatchOp, options: &RunOptions) -> Result<(), Error> {
+    let report = options.report;
     let total = entries.len();
     let mut succeeded = 0usize;
     let mut errors = 0usize;
@@ -784,7 +800,7 @@ fn batch_write(entries: &[batch::Entry], op: &BatchOp, report: Option<&std::path
             }
             batch::Entry::Work { path } => {
                 let display = path.display().to_string();
-                match apply_batch_write(path, op, backup) {
+                match apply_batch_write(path, op, options.backup) {
                     Ok((changed, unknown_tags)) => {
                         eprintln!("[{n}/{total}] OK {display}");
                         if unknown_tags > 0 {
