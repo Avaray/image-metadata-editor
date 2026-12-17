@@ -357,6 +357,23 @@ jobs:
           name: ime-windows-amd64.exe
           path: dist/
 
+      - name: Verify all platform binaries are present
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          # A push-triggered release must ship every platform binary. The
+          # downloads above tolerate missing artifacts (for selective manual
+          # runs), but a silently incomplete release is worse than a failed
+          # run that can simply be re-triggered.
+          missing=0
+          for expected in ime-linux-amd64 ime-linux-arm64 ime-linux-armv7 ime-windows-amd64.exe ime-macos-amd64 ime-macos-arm64; do
+            if ! find dist -name "$expected" | grep -q .; then
+              echo "::error::missing release binary: $expected"
+              missing=1
+            fi
+          done
+          exit $missing
+
       - name: Generate release notes
         id: changelog
         shell: bash
