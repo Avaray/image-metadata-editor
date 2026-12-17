@@ -86,10 +86,98 @@ jobs:
             exit 1
           fi
 
+  # Open (or reuse) the draft release for this version. Build jobs attach
+  # their binaries to the draft as they finish; finalize-release publishes
+  # it only once every asset is present and the version was not superseded
+  # by a newer one while waiting (e.g. for a macOS runner).
+  open-release:
+    name: Open draft release
+    runs-on: ubuntu-latest
+    needs: check-version
+    if: needs.check-version.outputs.is_new_version == 'true'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # The build jobs' uploads pass `draft: true`; on an already
+      # published release that would silently unpublish it. Refuse.
+      - name: Refuse to re-draft a published release
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG_NAME: ${{ needs.check-version.outputs.version }}
+        run: |
+          STATE=$(gh release view "$TAG_NAME" --json isDraft --jq .isDraft 2>/dev/null || echo "missing")
+          case "$STATE" in
+            true) echo "Draft $TAG_NAME already exists; reusing it." ;;
+            false)
+              echo "::error::release $TAG_NAME already exists and is published; refusing to re-draft it"
+              exit 1
+              ;;
+            missing) echo "No release for $TAG_NAME yet; creating the draft." ;;
+            *) echo "::error::unexpected release state '$STATE' for $TAG_NAME"; exit 1 ;;
+          esac
+
+      - name: Generate release notes
+        id: changelog
+        shell: bash
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          TARGET_TAG="${{ needs.check-version.outputs.version }}"
+
+          # Find previous tag matching strictly "vX.Y.Z" format (e.g. v1.0.0), ignoring suffixes like v1.0.0-test.
+          # The "|| true" keeps "set -e -o pipefail" alive when no tag matches (first release).
+          PREV_TAG=$(git tag -l --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -v "^${TARGET_TAG}$" | head -n 1 || true)
+
+          if [ -n "$PREV_TAG" ]; then
+            echo "compare_url=https://github.com/${REPO}/compare/${PREV_TAG}...${TARGET_TAG}" >> $GITHUB_OUTPUT
+            COMMIT_RANGE="${PREV_TAG}..HEAD"
+          else
+            echo "compare_url=https://github.com/${REPO}/commits/${TARGET_TAG}" >> $GITHUB_OUTPUT
+            COMMIT_RANGE="HEAD"
+          fi
+
+          # Release notes come from the curated CHANGELOG.md section, not from
+          # commit subjects (non-conventional commits would silently vanish).
+          VER="${TARGET_TAG#v}"
+          NOTES=$(awk "/^## \\[${VER}\\]/{flag=1;next} /^## \\[/{flag=0}flag" CHANGELOG.md)
+          if [ -z "$NOTES" ]; then
+            echo "No CHANGELOG section for $VER, falling back to the commit list."
+            NOTES=$(git log "$COMMIT_RANGE" --pretty=format:"- %s (%h)" | head -n 100)
+          fi
+
+          EOF=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)
+          echo "notes<<$EOF" >> $GITHUB_OUTPUT
+          echo "$NOTES" >> $GITHUB_OUTPUT
+          echo "$EOF" >> $GITHUB_OUTPUT
+
+      - name: Create or update the draft release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.check-version.outputs.version }}
+          draft: true
+          generate_release_notes: false
+          # Personal authorship: a PAT (classic or fine-grained with
+          # Contents read+write) stored as the RELEASE_TOKEN secret makes
+          # the release author the owner instead of github-actions.
+          # Falls back to the default token when unset. The draft is
+          # created here, so this token decides the release author.
+          token: ${{ secrets.RELEASE_TOKEN || github.token }}
+          body: |
+            ## What's Changed
+
+            ${{ steps.changelog.outputs.notes }}
+
+            ---
+            **Full Changelog**: ${{ steps.changelog.outputs.compare_url }}
+
   build-linux:
     name: Build Linux (x86_64-musl)
     runs-on: ubuntu-latest
-    needs: check-version
+    needs: [check-version, open-release]
     if: needs.check-version.outputs.is_new_version == 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_linux)
     steps:
       - name: Checkout repository
@@ -136,12 +224,27 @@ jobs:
           name: ime-linux-amd64
           path: target/x86_64-unknown-linux-musl/release/ime-linux-amd64
 
+      # Attach straight to the draft release. `draft: true` matters: when
+      # softprops updates an existing release it applies the inputs, and
+      # the default (false) would publish the draft prematurely.
+      - name: Upload binary to the draft release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.check-version.outputs.version }}
+          files: target/x86_64-unknown-linux-musl/release/ime-linux-amd64
+          draft: true
+          generate_release_notes: false
+          token: ${{ secrets.RELEASE_TOKEN || github.token }}
+
   build-linux-arm:
     name: Build Linux (${{ matrix.target }})
     runs-on: ubuntu-latest
-    needs: check-version
+    needs: [check-version, open-release]
     if: needs.check-version.outputs.is_new_version == 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_linux_arm)
     strategy:
+      # One leg failing (e.g. cargo-zigbuild hiccup) must not cancel the
+      # other leg, whose binary the release still needs.
+      fail-fast: false
       matrix:
         include:
           # Raspberry Pi 3/4/5 running 64-bit Raspberry Pi OS
@@ -198,12 +301,25 @@ jobs:
           name: ${{ matrix.artifact }}
           path: target/${{ matrix.target }}/release/${{ matrix.artifact }}
 
+      - name: Upload binary to the draft release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.check-version.outputs.version }}
+          files: target/${{ matrix.target }}/release/${{ matrix.artifact }}
+          draft: true
+          generate_release_notes: false
+          token: ${{ secrets.RELEASE_TOKEN || github.token }}
+
   build-macos:
     name: Build macOS (${{ matrix.target }})
     runs-on: macos-latest
-    needs: check-version
+    needs: [check-version, open-release]
     if: needs.check-version.outputs.is_new_version == 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_macos)
     strategy:
+      # macOS runners can be cancelled while queued (15 min acquisition
+      # timeout, job never starts). One leg dying must not cancel the
+      # other leg, which may already hold a runner.
+      fail-fast: false
       matrix:
         include:
           # Apple Silicon (M1 and newer)
@@ -251,12 +367,22 @@ jobs:
           name: ${{ matrix.artifact }}
           path: target/${{ matrix.target }}/release/${{ matrix.artifact }}
 
+      - name: Upload binary to the draft release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.check-version.outputs.version }}
+          files: target/${{ matrix.target }}/release/${{ matrix.artifact }}
+          draft: true
+          generate_release_notes: false
+          token: ${{ secrets.RELEASE_TOKEN || github.token }}
+
   build-windows:
     name: Build Windows (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
-    needs: check-version
+    needs: [check-version, open-release]
     if: needs.check-version.outputs.is_new_version == 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_windows)
     strategy:
+      fail-fast: false
       matrix:
         include:
           - target: x86_64-pc-windows-msvc
@@ -304,134 +430,90 @@ jobs:
           name: ${{ matrix.artifact }}
           path: target/${{ matrix.target }}/release/${{ matrix.artifact }}
 
-  create-release:
-    name: Create GitHub Release
+      - name: Upload binary to the draft release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.check-version.outputs.version }}
+          files: target/${{ matrix.target }}/release/${{ matrix.artifact }}
+          draft: true
+          generate_release_notes: false
+          token: ${{ secrets.RELEASE_TOKEN || github.token }}
+
+  finalize-release:
+    name: Finalize release
     runs-on: ubuntu-latest
-    needs: [check-version, build-linux, build-linux-arm, build-macos, build-windows]
+    needs: [check-version, open-release, build-linux, build-linux-arm, build-macos, build-windows]
     if: needs.check-version.outputs.is_new_version == 'true' && !failure() && !cancelled()
+    outputs:
+      complete: ${{ steps.verify.outputs.complete }}
+      superseded: ${{ steps.gate.outputs.superseded }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - name: Download Linux binary
-        uses: actions/download-artifact@v8
-        continue-on-error: true
-        with:
-          name: ime-linux-amd64
-          path: dist/
-
-      - name: Download Linux arm64 binary
-        uses: actions/download-artifact@v8
-        continue-on-error: true
-        with:
-          name: ime-linux-arm64
-          path: dist/
-
-      - name: Download Linux armv7 binary
-        uses: actions/download-artifact@v8
-        continue-on-error: true
-        with:
-          name: ime-linux-armv7
-          path: dist/
-
-      - name: Download macOS arm64 binary
-        uses: actions/download-artifact@v8
-        continue-on-error: true
-        with:
-          name: ime-macos-arm64
-          path: dist/
-
-      - name: Download macOS amd64 binary
-        uses: actions/download-artifact@v8
-        continue-on-error: true
-        with:
-          name: ime-macos-amd64
-          path: dist/
-
-      - name: Download Windows binary
-        uses: actions/download-artifact@v8
-        continue-on-error: true
-        with:
-          name: ime-windows-amd64.exe
-          path: dist/
-
-      - name: Verify all platform binaries are present
-        if: github.event_name == 'push'
-        shell: bash
+      # A newer version may have been pushed while this one waited (e.g.
+      # for a macOS runner, retried by the watchdog). Never publish the
+      # older one then: delete its draft (the tag stays as a record of
+      # the attempt) and skip crates.io/npm — npm would otherwise move
+      # its `latest` dist-tag backwards to the older version.
+      - name: Supersede gate
+        id: gate
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG_NAME: ${{ needs.check-version.outputs.version }}
         run: |
-          # A push-triggered release must ship every platform binary. The
-          # downloads above tolerate missing artifacts (for selective manual
-          # runs), but a silently incomplete release is worse than a failed
-          # run that can simply be re-triggered.
+          VERSION="${TAG_NAME#v}"
+          HIGHEST=$(git ls-remote --tags "https://github.com/${{ github.repository }}.git" 'refs/tags/v*.*.*' | awk -F/ '{print $3}' | sed 's/^v//' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+          if [ -n "$HIGHEST" ] && [ "$HIGHEST" != "$VERSION" ] && [ "$(printf '%s\n%s\n' "$VERSION" "$HIGHEST" | sort -V | tail -n 1)" = "$HIGHEST" ]; then
+            echo "v$VERSION is superseded by v$HIGHEST; deleting its draft and skipping publication"
+            gh release delete "$TAG_NAME" --yes
+            echo "superseded=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "superseded=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # A push-triggered release must ship every platform binary; a
+      # missing asset there means something is deeply wrong, so fail
+      # loud. A selective manual run may legitimately be incomplete —
+      # it just leaves its draft unpublished.
+      - name: Verify draft completeness
+        if: steps.gate.outputs.superseded != 'true'
+        id: verify
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG_NAME: ${{ needs.check-version.outputs.version }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          ASSETS=$(gh release view "$TAG_NAME" --json assets --jq '.assets[].name')
           missing=0
           for expected in ime-linux-amd64 ime-linux-arm64 ime-linux-armv7 ime-windows-amd64.exe ime-macos-amd64 ime-macos-arm64; do
-            if ! find dist -name "$expected" | grep -q .; then
+            if ! echo "$ASSETS" | grep -qx "$expected"; then
               echo "::error::missing release binary: $expected"
               missing=1
             fi
           done
-          exit $missing
-
-      - name: Generate release notes
-        id: changelog
-        shell: bash
-        env:
-          REPO: ${{ github.repository }}
-        run: |
-          TARGET_TAG="${{ needs.check-version.outputs.version }}"
-
-          # Find previous tag matching strictly "vX.Y.Z" format (e.g. v1.0.0), ignoring suffixes like v1.0.0-test.
-          # The "|| true" keeps "set -e -o pipefail" alive when no tag matches (first release).
-          PREV_TAG=$(git tag -l --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -v "^${TARGET_TAG}$" | head -n 1 || true)
-
-          if [ -n "$PREV_TAG" ]; then
-            echo "compare_url=https://github.com/${REPO}/compare/${PREV_TAG}...${TARGET_TAG}" >> $GITHUB_OUTPUT
-            COMMIT_RANGE="${PREV_TAG}..HEAD"
+          if [ "$missing" -ne 0 ]; then
+            if [ "$EVENT_NAME" = "push" ]; then
+              exit 1
+            fi
+            echo "::warning::incomplete draft from a selective manual run; leaving it unpublished"
+            echo "complete=false" >> "$GITHUB_OUTPUT"
           else
-            echo "compare_url=https://github.com/${REPO}/commits/${TARGET_TAG}" >> $GITHUB_OUTPUT
-            COMMIT_RANGE="HEAD"
+            echo "complete=true" >> "$GITHUB_OUTPUT"
           fi
 
-          # Release notes come from the curated CHANGELOG.md section, not from
-          # commit subjects (non-conventional commits would silently vanish).
-          VER="${TARGET_TAG#v}"
-          NOTES=$(awk "/^## \\[${VER}\\]/{flag=1;next} /^## \\[/{flag=0}flag" CHANGELOG.md)
-          if [ -z "$NOTES" ]; then
-            echo "No CHANGELOG section for $VER, falling back to the commit list."
-            NOTES=$(git log "$COMMIT_RANGE" --pretty=format:"- %s (%h)" | head -n 100)
-          fi
-
-          EOF=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)
-          echo "notes<<$EOF" >> $GITHUB_OUTPUT
-          echo "$NOTES" >> $GITHUB_OUTPUT
-          echo "$EOF" >> $GITHUB_OUTPUT
-
-      - name: Create Release and Upload Assets
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ needs.check-version.outputs.version }}
-          files: dist/*
-          generate_release_notes: false
-          # Personal authorship: a PAT (classic or fine-grained with
-          # Contents read+write) stored as the RELEASE_TOKEN secret makes
-          # the release author the owner instead of github-actions.
-          # Falls back to the default token when unset.
-          token: ${{ secrets.RELEASE_TOKEN || github.token }}
-          body: |
-            ## What's Changed
-
-            ${{ steps.changelog.outputs.notes }}
-
-            ---
-            **Full Changelog**: ${{ steps.changelog.outputs.compare_url }}
+      - name: Publish the release
+        if: steps.verify.outputs.complete == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG_NAME: ${{ needs.check-version.outputs.version }}
+        run: gh release edit "$TAG_NAME" --draft=false
 
   publish-crate:
     name: Publish to crates.io
     runs-on: ubuntu-latest
-    needs: [check-version, build-linux, build-linux-arm, build-macos, build-windows, create-release]
-    if: needs.check-version.outputs.is_new_version == 'true' && !failure() && !cancelled() && (github.event_name != 'workflow_dispatch' || github.event.inputs.full_publish == 'true')
+    needs: [check-version, finalize-release]
+    if: needs.check-version.outputs.is_new_version == 'true' && !failure() && !cancelled() && needs.finalize-release.outputs.complete == 'true' && needs.finalize-release.outputs.superseded != 'true' && (github.event_name != 'workflow_dispatch' || github.event.inputs.full_publish == 'true')
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -467,8 +549,8 @@ jobs:
   publish-npm:
     name: Publish to NPM
     runs-on: ubuntu-latest
-    needs: [check-version, build-linux, build-linux-arm, build-macos, build-windows, create-release]
-    if: needs.check-version.outputs.is_new_version == 'true' && !failure() && !cancelled() && (github.event_name != 'workflow_dispatch' || github.event.inputs.full_publish == 'true')
+    needs: [check-version, finalize-release]
+    if: needs.check-version.outputs.is_new_version == 'true' && !failure() && !cancelled() && needs.finalize-release.outputs.complete == 'true' && needs.finalize-release.outputs.superseded != 'true' && (github.event_name != 'workflow_dispatch' || github.event.inputs.full_publish == 'true')
     permissions:
       contents: read
       id-token: write
@@ -571,36 +653,60 @@ jobs:
             jq ".version = \"$VERSION\"" "$pkg" > "$tmp" && mv "$tmp" "$pkg"
           done
 
+      # Belt and suspenders next to the finalize supersede gate: never
+      # publish a version that is not strictly higher than what npm
+      # already has as `latest` — publishing an older version would
+      # move the `latest` dist-tag backwards.
+      - name: Guard against publishing an older npm version
+        id: npmguard
+        env:
+          TAG_NAME: ${{ needs.check-version.outputs.version }}
+        run: |
+          VERSION="${TAG_NAME#v}"
+          LATEST=$(npm view @avaray/ime dist-tags.latest 2>/dev/null || echo "")
+          if [ -z "$LATEST" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          HIGHEST=$(printf '%s\n%s\n' "$VERSION" "$LATEST" | sort -V | tail -n 1)
+          if [ "$VERSION" = "$LATEST" ] || [ "$HIGHEST" != "$VERSION" ]; then
+            echo "v$VERSION is not higher than npm latest $LATEST; skipping npm publication"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Publish Linux x64 Package
-        if: hashFiles('npm/ime-linux-x64/ime') != ''
+        if: steps.npmguard.outputs.publish == 'true' && hashFiles('npm/ime-linux-x64/ime') != ''
         run: npm publish --provenance --access public
         working-directory: npm/ime-linux-x64
 
       - name: Publish Linux ARM64 Package
-        if: hashFiles('npm/ime-linux-arm64/ime') != ''
+        if: steps.npmguard.outputs.publish == 'true' && hashFiles('npm/ime-linux-arm64/ime') != ''
         run: npm publish --provenance --access public
         working-directory: npm/ime-linux-arm64
 
       - name: Publish Linux ARMv7 Package
-        if: hashFiles('npm/ime-linux-armv7/ime') != ''
+        if: steps.npmguard.outputs.publish == 'true' && hashFiles('npm/ime-linux-armv7/ime') != ''
         run: npm publish --provenance --access public
         working-directory: npm/ime-linux-armv7
 
       - name: Publish macOS ARM64 Package
-        if: hashFiles('npm/ime-macos-arm64/ime') != ''
+        if: steps.npmguard.outputs.publish == 'true' && hashFiles('npm/ime-macos-arm64/ime') != ''
         run: npm publish --provenance --access public
         working-directory: npm/ime-macos-arm64
 
       - name: Publish macOS x64 Package
-        if: hashFiles('npm/ime-macos-x64/ime') != ''
+        if: steps.npmguard.outputs.publish == 'true' && hashFiles('npm/ime-macos-x64/ime') != ''
         run: npm publish --provenance --access public
         working-directory: npm/ime-macos-x64
 
       - name: Publish Windows Package
-        if: hashFiles('npm/ime-win32-x64/ime.exe') != ''
+        if: steps.npmguard.outputs.publish == 'true' && hashFiles('npm/ime-win32-x64/ime.exe') != ''
         run: npm publish --provenance --access public
         working-directory: npm/ime-win32-x64
 
       - name: Publish Main Package
+        if: steps.npmguard.outputs.publish == 'true'
         run: npm publish --provenance --access public
         working-directory: npm/ime-cli
