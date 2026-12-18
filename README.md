@@ -15,7 +15,7 @@ Download a pre-built executable for your operating system from the [Releases](ht
 Currently supported platforms:
 - **Linux** (x86_64, ARM64, and ARMv7)
 - **macOS** (Intel and Apple Silicon)
-- **Windows** (x86_64)
+- **Windows** (x86_64 and ARM64)
 
 ### Using Cargo
 
