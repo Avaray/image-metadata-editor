@@ -50,7 +50,7 @@ jobs:
           MIN_ATTEMPT_SPACING_HOURS: "3"
           MAX_DRAFT_AGE_HOURS: "48"
         run: |
-          EXPECTED="ime-linux-amd64 ime-linux-arm64 ime-linux-armv7 ime-windows-amd64.exe ime-macos-amd64 ime-macos-arm64"
+          EXPECTED="ime-linux-amd64 ime-linux-arm64 ime-linux-armv7 ime-windows-amd64.exe ime-windows-arm64.exe ime-macos-amd64 ime-macos-arm64"
 
           # Nothing to do while a release run is queued or in progress:
           # it may still complete (or be superseded) on its own.

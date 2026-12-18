@@ -388,6 +388,10 @@ jobs:
           - target: x86_64-pc-windows-msvc
             artifact: ime-windows-amd64.exe
             runner: windows-latest
+          # Windows on ARM (Snapdragon laptops)
+          - target: aarch64-pc-windows-msvc
+            artifact: ime-windows-arm64.exe
+            runner: windows-11-arm
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -485,7 +489,7 @@ jobs:
         run: |
           ASSETS=$(gh release view "$TAG_NAME" --json assets --jq '.assets[].name')
           missing=0
-          for expected in ime-linux-amd64 ime-linux-arm64 ime-linux-armv7 ime-windows-amd64.exe ime-macos-amd64 ime-macos-arm64; do
+          for expected in ime-linux-amd64 ime-linux-arm64 ime-linux-armv7 ime-windows-amd64.exe ime-windows-arm64.exe ime-macos-amd64 ime-macos-arm64; do
             if ! echo "$ASSETS" | grep -qx "$expected"; then
               echo "::error::missing release binary: $expected"
               missing=1
