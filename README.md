@@ -25,6 +25,21 @@ If you work in the [Rust ecosystem](https://www.rust-lang.org/), you can install
 cargo install ime
 ```
 
+### Using pip
+
+If you work in the [Python ecosystem](https://www.python.org/), you can install `ime` from [PyPI](https://pypi.org/project/image-metadata-editor/) using [pip](https://pip.pypa.io/en/stable/) or [pipx](https://pipx.pypa.io/stable/). The installed executable is always called `ime`.
+
+```bash
+# Install globally using pipx (recommended for CLI tools)
+pipx install image-metadata-editor
+
+# Or install with pip
+pip install image-metadata-editor
+
+# Run instantly without installation using pipx
+pipx run image-metadata-editor photo.jpg
+```
+
 ### Using JavaScript package managers
 
 If you work in the [JavaScript ecosystem](https://stateofjs.com/en-US), you are probably familiar with package managers such as [NPM](https://docs.npmjs.com/downloading-and-installing-packages-globally), [PNPM](https://pnpm.io/global-packages), [Bun](https://bun.com/docs/pm/cli/install#global-packages), and others. You can use them to install `@avaray/ime` globally or run it without installing it. The installed executable is always called `ime`.
