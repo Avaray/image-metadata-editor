@@ -130,7 +130,7 @@ pub fn apply_wipe(source: &[u8], format: ImageFormat) -> Result<WriteOutcome, Er
     Ok(WriteOutcome { bytes: result, changed, unknown_tags: 0 })
 }
 
-pub(crate) fn build_tag(name: &str, value: &Value) -> Result<ExifTag, Error> {
+pub fn build_tag(name: &str, value: &Value) -> Result<ExifTag, Error> {
     if name == "UserComment" {
         return Err(Error::runtime("exif tag 'UserComment' is reserved for custom keys; put free-text notes under 'custom'"));
     }
@@ -287,6 +287,16 @@ fn image_data(bytes: &[u8], format: ImageFormat) -> Result<Vec<u8>, Error> {
         return Err(Error::runtime("post-write verification failed: image data missing"));
     }
     Ok(data)
+}
+
+/// Copy `path` to `<path>.bak`. Fails closed: when the copy cannot be made,
+/// callers abort the write so a requested backup is never silently skipped.
+pub fn backup_file(path: &Path) -> Result<(), Error> {
+    let mut backup_path = path.as_os_str().to_os_string();
+    backup_path.push(".bak");
+    let backup_path = std::path::PathBuf::from(backup_path);
+    std::fs::copy(path, &backup_path).map_err(|err| Error::runtime(format!("cannot create backup '{}': {err}", backup_path.display())))?;
+    Ok(())
 }
 
 /// Write bytes to `dest` atomically: a temp file in the same directory,

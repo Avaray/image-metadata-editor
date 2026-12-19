@@ -12,6 +12,12 @@ repository = "https://github.com/Avaray/image-metadata-editor"
 rust-version = "1.88"
 version = "2.2.0"
 
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+python-module = []
+
 [dependencies]
 arboard = { version = "3.6", default-features = false }
 crc = "3.4"

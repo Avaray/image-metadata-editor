@@ -1,22 +1,7 @@
-mod batch;
-mod error;
-mod exif_tags;
-mod exif_write;
-mod format;
-mod jpeg;
-mod mcp;
-mod merge;
-mod meta;
-mod png;
-mod tui;
-mod tui_tree;
-mod tui_ui;
-mod webp;
-mod write;
-
 use std::io::Read as _;
 
-use error::Error;
+use ime::error::Error;
+use ime::{batch, exif_tags, format, info_value, mcp, merge, meta, tui, write};
 
 enum Operation {
     Read,
@@ -598,7 +583,7 @@ fn finish_write(in_place: Option<&std::path::Path>, output: Output, source: &[u8
             None => unreachable!("stdin writes always resolve to --output -"),
             Some(path) => {
                 if backup {
-                    backup_file(path)?;
+                    write::backup_file(path)?;
                 }
                 write::write_atomic(path, &outcome.bytes)
             }
@@ -606,23 +591,12 @@ fn finish_write(in_place: Option<&std::path::Path>, output: Output, source: &[u8
         Output::Path(path) => {
             // Only an existing destination has anything worth backing up.
             if backup && path.exists() {
-                backup_file(&path)?;
+                write::backup_file(&path)?;
             }
             write::write_atomic(&path, &outcome.bytes)
         }
         Output::Stdout => write::write_stdout(&outcome.bytes),
     }
-}
-
-/// Copy `path` to `<path>.bak` before an in-place rewrite (`--backup`).
-/// Fails closed: when the copy cannot be made, the write is aborted so a
-/// requested backup is never silently skipped.
-pub(crate) fn backup_file(path: &std::path::Path) -> Result<(), Error> {
-    let mut backup_path = path.as_os_str().to_os_string();
-    backup_path.push(".bak");
-    let backup_path = std::path::PathBuf::from(backup_path);
-    std::fs::copy(path, &backup_path).map_err(|err| Error::runtime(format!("cannot create backup '{}': {err}", backup_path.display())))?;
-    Ok(())
 }
 
 /// A `--dry-run` write: verify the in-memory result exactly like a real write
@@ -923,28 +897,6 @@ fn print_info(path: &str, bytes: &[u8]) -> Result<(), Error> {
     print_json(&info_value(path, bytes)?)
 }
 
-/// Build the `--info` document for one image (also served by the MCP server).
-pub(crate) fn info_value(path: &str, bytes: &[u8]) -> Result<serde_json::Value, Error> {
-    let detected = format::detect(bytes).ok_or_else(|| Error::runtime(format!("unsupported image format in '{path}': expected PNG, JPEG, WebP, or TIFF (detected by magic bytes)")))?;
-    let metadata = meta::read_metadata(bytes, detected)?;
-    let animated = detected == format::ImageFormat::Png && png::parse(bytes).is_ok_and(|chunks| png::is_animated(&chunks));
-    let dimensions = format::dimensions(bytes, detected);
-    let custom_key_count = metadata.custom.as_ref().map_or(0, |custom| custom.len());
-    Ok(serde_json::json!({
-        "path": path,
-        "format": detected.name(),
-        "size_bytes": bytes.len(),
-        "width": dimensions.map(|(width, _)| width),
-        "height": dimensions.map(|(_, height)| height),
-        "animated": animated,
-        "has_exif": metadata.has_exif,
-        "exif_tag_count": metadata.exif.len(),
-        "has_custom": custom_key_count > 0,
-        "custom_key_count": custom_key_count,
-        "unknown_tag_count": metadata.unknown_tags,
-    }))
-}
-
 fn read_batch_file(path: &std::path::Path) -> Result<serde_json::Value, Error> {
     let bytes = std::fs::read(path).map_err(|err| Error::runtime(format!("cannot read file: {err}")))?;
     let detected = format::detect(&bytes).ok_or_else(|| Error::runtime("unsupported image format: expected PNG, JPEG, WebP, or TIFF (detected by magic bytes)"))?;
@@ -989,7 +941,7 @@ fn apply_batch_write(path: &std::path::Path, op: &BatchOp, backup: bool) -> Resu
     let summary = (outcome.changed, outcome.unknown_tags);
     write::verify(&bytes, &outcome.bytes, detected)?;
     if backup {
-        backup_file(path)?;
+        write::backup_file(path)?;
     }
     write::write_atomic(path, &outcome.bytes)?;
     Ok(summary)

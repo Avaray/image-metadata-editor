@@ -6,11 +6,12 @@
 //! channel, so image-from-stdin modes are unavailable while serving.
 
 use std::io::{BufRead, Write};
+use std::path::Path;
 
 use serde_json::{Value, json};
 
 use crate::error::Error;
-use crate::{format, info_value, merge, meta, write};
+use crate::{info_path, read_metadata_path, set_metadata_path, wipe_metadata_path};
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
 
@@ -144,59 +145,26 @@ fn call_tool(params: &Value) -> Result<Value, String> {
     let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
     match name {
         "ime_read_metadata" => {
-            let path = required_path(&args)?;
-            let bytes = read_file(&path)?;
-            let detected = detect(&bytes, &path)?;
-            let value = meta::read_metadata(&bytes, detected).map_err(|err| err.to_string())?.to_value();
+            let value = read_metadata_path(Path::new(&required_path(&args)?)).map_err(|err| err.to_string())?;
             Ok(tool_ok(&value))
         }
         "ime_info" => {
-            let path = required_path(&args)?;
-            let bytes = read_file(&path)?;
-            let value = info_value(&path, &bytes).map_err(|err| err.to_string())?;
+            let value = info_path(Path::new(&required_path(&args)?)).map_err(|err| err.to_string())?;
             Ok(tool_ok(&value))
         }
         "ime_set_metadata" => {
             let path = required_path(&args)?;
             let payload = args.get("payload").ok_or_else(|| "missing required argument 'payload'".to_string())?;
-            let payload_text = serde_json::to_string(payload).map_err(|err| err.to_string())?;
-            let parsed = merge::parse_set_payload(&payload_text).map_err(|err| err.to_string())?;
-            let outcome = apply_write(&path, &parsed, bool_arg(&args, "dry_run")?, bool_arg(&args, "backup")?)?;
-            Ok(tool_ok(&outcome))
+            let value = set_metadata_path(Path::new(&path), payload, bool_arg(&args, "dry_run")?, bool_arg(&args, "backup")?).map_err(|err| err.to_string())?;
+            Ok(tool_ok(&value))
         }
         "ime_wipe_metadata" => {
             let path = required_path(&args)?;
-            let bytes = read_file(&path)?;
-            let detected = detect(&bytes, &path)?;
-            let outcome = write::apply_wipe(&bytes, detected).map_err(|err| err.to_string())?;
-            let result = finish(&path, &bytes, detected, outcome, bool_arg(&args, "dry_run")?, bool_arg(&args, "backup")?)?;
-            Ok(tool_ok(&result))
+            let value = wipe_metadata_path(Path::new(&path), bool_arg(&args, "dry_run")?, bool_arg(&args, "backup")?).map_err(|err| err.to_string())?;
+            Ok(tool_ok(&value))
         }
         _ => Err(format!("unknown tool '{name}'")),
     }
-}
-
-fn apply_write(path: &str, payload: &merge::SetPayload, dry_run: bool, backup: bool) -> Result<Value, String> {
-    let bytes = read_file(path)?;
-    let detected = detect(&bytes, path)?;
-    let outcome = write::apply_set(&bytes, detected, std::slice::from_ref(payload)).map_err(|err| err.to_string())?;
-    finish(path, &bytes, detected, outcome, dry_run, backup)
-}
-
-/// Verify a write result and either report it (dry run) or store it in place.
-fn finish(path: &str, source: &[u8], detected: format::ImageFormat, outcome: write::WriteOutcome, dry_run: bool, backup: bool) -> Result<Value, String> {
-    write::verify(source, &outcome.bytes, detected).map_err(|err| err.to_string())?;
-    if dry_run {
-        let value = meta::read_metadata(&outcome.bytes, detected).map_err(|err| err.to_string())?.to_value();
-        return Ok(value);
-    }
-    if outcome.changed {
-        if backup {
-            crate::backup_file(std::path::Path::new(path)).map_err(|err| err.to_string())?;
-        }
-        write::write_atomic(std::path::Path::new(path), &outcome.bytes).map_err(|err| err.to_string())?;
-    }
-    Ok(json!({ "changed": outcome.changed, "dropped_unknown_tags": outcome.unknown_tags }))
 }
 
 fn required_path(args: &Value) -> Result<String, String> {
@@ -209,12 +177,4 @@ fn bool_arg(args: &Value, name: &str) -> Result<bool, String> {
         Some(Value::Bool(value)) => Ok(*value),
         Some(_) => Err(format!("argument '{name}' must be a boolean")),
     }
-}
-
-fn read_file(path: &str) -> Result<Vec<u8>, String> {
-    std::fs::read(path).map_err(|err| format!("cannot read file '{path}': {err}"))
-}
-
-fn detect(bytes: &[u8], path: &str) -> Result<format::ImageFormat, String> {
-    format::detect(bytes).ok_or_else(|| format!("unsupported image format in '{path}': expected PNG, JPEG, WebP, or TIFF (detected by magic bytes)"))
 }
