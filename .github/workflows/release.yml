@@ -714,3 +714,12 @@ jobs:
         if: steps.npmguard.outputs.publish == 'true'
         run: npm publish --provenance --access public
         working-directory: npm/ime-cli
+
+  publish-pypi:
+    name: Publish to PyPI
+    needs: [check-version, finalize-release]
+    if: needs.check-version.outputs.is_new_version == 'true' && !failure() && !cancelled() && needs.finalize-release.outputs.complete == 'true' && needs.finalize-release.outputs.superseded != 'true' && (github.event_name != 'workflow_dispatch' || github.event.inputs.full_publish == 'true')
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/publish-pypi.yml
