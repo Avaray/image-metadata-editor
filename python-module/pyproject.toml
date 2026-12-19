@@ -1,0 +1,17 @@
+[build-system]
+requires = ["maturin>=1.5,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "image-metadata-editor-py"
+description = "Python bindings for ime (Image Metadata Editor): read, write, and wipe PNG/JPEG/WebP/TIFF metadata from Python."
+readme = "../README.md"
+requires-python = ">=3.11"
+license = { text = "CC-BY-NC-4.0" }
+dynamic = ["version"]
+
+[tool.maturin]
+bindings = "pyo3"
+manifest-path = "../Cargo.toml"
+module-name = "ime"
+features = ["python-module"]
