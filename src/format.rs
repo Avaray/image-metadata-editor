@@ -1,19 +1,22 @@
 /// Image formats supported by `ime`, identified by magic bytes only, never by
-/// file extension (see `03-business-logic.md`).
+/// file extension (see `03-business-logic.md`). TIFF is read-only: its EXIF
+/// is parsed for reads, but writes are refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageFormat {
     Png,
     Jpeg,
     Webp,
+    Tiff,
 }
 
 impl ImageFormat {
-    /// Short lowercase name used in JSON output (`png`, `jpeg`, `webp`).
+    /// Short lowercase name used in JSON output (`png`, `jpeg`, `webp`, `tiff`).
     pub fn name(self) -> &'static str {
         match self {
             ImageFormat::Png => "png",
             ImageFormat::Jpeg => "jpeg",
             ImageFormat::Webp => "webp",
+            ImageFormat::Tiff => "tiff",
         }
     }
 }
@@ -35,6 +38,57 @@ pub fn dimensions(bytes: &[u8], format: ImageFormat) -> Option<(u32, u32)> {
         }
         ImageFormat::Jpeg => jpeg_dimensions(bytes),
         ImageFormat::Webp => webp_dimensions(bytes),
+        ImageFormat::Tiff => tiff_dimensions(bytes),
+    }
+}
+
+/// Read `ImageWidth` (256) / `ImageLength` (257) from the first TIFF IFD.
+/// Values may be SHORT or LONG; anything malformed yields `None`.
+fn tiff_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    let little = match bytes.get(..2)? {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let u16_at = |at: usize| -> Option<u16> {
+        let b = bytes.get(at..at + 2)?;
+        Some(if little { u16::from_le_bytes([b[0], b[1]]) } else { u16::from_be_bytes([b[0], b[1]]) })
+    };
+    let u32_at = |at: usize| -> Option<u32> {
+        let b = bytes.get(at..at + 4)?;
+        Some(if little { u32::from_le_bytes([b[0], b[1], b[2], b[3]]) } else { u32::from_be_bytes([b[0], b[1], b[2], b[3]]) })
+    };
+    if u16_at(2)? != 42 {
+        return None;
+    }
+    let ifd = u32_at(4)? as usize;
+    let count = u16_at(ifd)? as usize;
+    let mut width = None;
+    let mut height = None;
+    for index in 0..count {
+        let entry = ifd + 2 + index * 12;
+        let tag = u16_at(entry)?;
+        if tag != 256 && tag != 257 {
+            continue;
+        }
+        // SHORT values live in the first two bytes of the value field.
+        let value = match u16_at(entry + 2)? {
+            3 => u32::from(u16_at(entry + 8)?),
+            4 => u32_at(entry + 8)?,
+            _ => continue,
+        };
+        if tag == 256 {
+            width = Some(value);
+        } else {
+            height = Some(value);
+        }
+        if width.is_some() && height.is_some() {
+            break;
+        }
+    }
+    match (width, height) {
+        (Some(width), Some(height)) if width > 0 && height > 0 => Some((width, height)),
+        _ => None,
     }
 }
 
@@ -111,8 +165,11 @@ fn webp_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 const PNG_SIGNATURE: [u8; 8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 const JPEG_PREFIX: [u8; 3] = [0xFF, 0xD8, 0xFF];
 
+const TIFF_LE: [u8; 4] = [0x49, 0x49, 0x2A, 0x00];
+const TIFF_BE: [u8; 4] = [0x4D, 0x4D, 0x00, 0x2A];
+
 /// Detect the image format from the leading bytes. Returns `None` when the
-/// magic bytes do not match PNG, JPEG, or WebP.
+/// magic bytes do not match PNG, JPEG, WebP, or TIFF.
 pub fn detect(bytes: &[u8]) -> Option<ImageFormat> {
     if bytes.len() >= PNG_SIGNATURE.len() && bytes[..PNG_SIGNATURE.len()] == PNG_SIGNATURE {
         return Some(ImageFormat::Png);
@@ -122,6 +179,9 @@ pub fn detect(bytes: &[u8]) -> Option<ImageFormat> {
     }
     if bytes.len() >= 12 && bytes[..4] == *b"RIFF" && bytes[8..12] == *b"WEBP" {
         return Some(ImageFormat::Webp);
+    }
+    if bytes.len() >= 4 && (bytes[..4] == TIFF_LE || bytes[..4] == TIFF_BE) {
+        return Some(ImageFormat::Tiff);
     }
     None
 }

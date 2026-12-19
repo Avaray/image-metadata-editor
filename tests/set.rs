@@ -637,3 +637,17 @@ fn in_place_set_preserves_file_permissions() {
     let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600, "rewrite must keep the original file permissions");
 }
+
+#[test]
+fn tiff_is_read_only_for_writes() {
+    // TIFF metadata can be read, but --set and --wipe must refuse cleanly
+    // (runtime error) and leave the file untouched.
+    let (_dir, path) = work_copy("photo.tif");
+    let before = std::fs::read(&path).unwrap();
+
+    run_ime().arg(&path).arg("--set").arg(r#"{"exif": {"Make": "Nope"}}"#).assert().failure().code(1);
+    assert_eq!(std::fs::read(&path).unwrap(), before, "a refused --set must not touch the TIFF");
+
+    run_ime().arg(&path).arg("--wipe").assert().failure().code(1);
+    assert_eq!(std::fs::read(&path).unwrap(), before, "a refused --wipe must not touch the TIFF");
+}

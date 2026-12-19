@@ -143,7 +143,7 @@ fn read_metadata_impl(bytes: &[u8], format: ImageFormat, traverse_output: bool) 
 
     let mut custom = match format {
         ImageFormat::Png => read_png_custom(chunks.as_deref().unwrap_or(&[]), user_comment.as_deref()),
-        ImageFormat::Jpeg | ImageFormat::Webp => user_comment.as_deref().and_then(decode_user_comment),
+        ImageFormat::Jpeg | ImageFormat::Webp | ImageFormat::Tiff => user_comment.as_deref().and_then(decode_user_comment),
     };
 
     if traverse_output {

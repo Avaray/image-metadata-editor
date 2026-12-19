@@ -6,8 +6,10 @@ const PNG_SIGNATURE: [u8; 8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 /// Chunks kept by `--wipe`: the critical chunks from `03-business-logic.md`,
 /// plus `tRNS` — for palette/grayscale/truecolor PNGs transparency lives in
 /// `tRNS`, not in the pixels, so dropping it would change how the image
-/// looks (issue #1).
-const WIPE_KEEP: [[u8; 4]; 5] = [*b"IHDR", *b"PLTE", *b"tRNS", *b"IDAT", *b"IEND"];
+/// looks (issue #1) — plus the APNG chunks `acTL`/`fcTL`/`fdAT`, which carry
+/// the animation frames themselves: dropping them would silently turn an
+/// animated PNG into a static image.
+const WIPE_KEEP: [[u8; 4]; 8] = [*b"IHDR", *b"PLTE", *b"tRNS", *b"IDAT", *b"IEND", *b"acTL", *b"fcTL", *b"fdAT"];
 
 /// Upper bound for one decompressed text chunk: compressed PNG text is
 /// file-controlled input, and a small chunk can expand without limit (a
@@ -303,8 +305,13 @@ fn is_tiff(payload: &[u8]) -> bool {
     payload.len() >= 8 && (payload.starts_with(b"II*\0") || payload.starts_with(b"MM\0*"))
 }
 
-/// Remove every chunk but `IHDR`/`PLTE`/`IDAT`/`IEND`, preserving the order of
-/// what remains.
+/// Whether the chunk stream declares an APNG animation (`acTL` present).
+pub fn is_animated(chunks: &[Chunk]) -> bool {
+    chunks.iter().any(|chunk| chunk.kind == *b"acTL")
+}
+
+/// Remove every chunk but the critical ones (plus `tRNS` and the APNG
+/// animation chunks), preserving the order of what remains.
 pub fn wipe(bytes: &[u8]) -> Result<Vec<u8>, Error> {
     let chunks = parse(bytes)?;
     if chunks.first().is_none_or(|chunk| chunk.kind != *b"IHDR") {
@@ -318,11 +325,13 @@ pub fn wipe(bytes: &[u8]) -> Result<Vec<u8>, Error> {
 }
 
 /// The image-data bytes covered by post-write verification: concatenated
-/// `IDAT` payloads.
+/// `IDAT` payloads plus `fdAT` payloads (the subsequent APNG frames), so a
+/// rewrite that drops animation frames fails verification instead of
+/// silently degrading the image.
 pub fn image_data(bytes: &[u8]) -> Result<Vec<u8>, Error> {
     let mut out = Vec::new();
     for chunk in parse(bytes)? {
-        if chunk.kind == *b"IDAT" {
+        if chunk.kind == *b"IDAT" || chunk.kind == *b"fdAT" {
             out.extend_from_slice(&chunk.data);
         }
     }

@@ -404,3 +404,51 @@ fn ztxt_chunk_decompressing_past_the_cap_is_skipped() {
     assert!(png_text.get("bomb").is_none(), "over-cap chunk must be treated as undecodable: {png_text}");
     assert_eq!(png_text["workflow"]["project"], "stage1", "sibling chunks must survive a skipped bomb chunk");
 }
+
+#[test]
+fn info_reports_apng_animation() {
+    // A PNG whose chunk stream declares APNG (`acTL` present) must report
+    // `animated: true`; a plain PNG reports false.
+    let base = std::fs::read(fixture("photo.png")).unwrap();
+    let mut pos = 8;
+    let (idat_start, _idat_end) = loop {
+        let len = u32::from_be_bytes(base[pos..pos + 4].try_into().unwrap()) as usize;
+        if &base[pos + 4..pos + 8] == b"IDAT" {
+            break (pos, pos + 12 + len);
+        }
+        pos += 12 + len;
+    };
+    let mut actl_data = 2u32.to_be_bytes().to_vec();
+    actl_data.extend_from_slice(&0u32.to_be_bytes());
+    let mut out = base[..idat_start].to_vec();
+    out.extend_from_slice(&png_chunk(b"acTL", &actl_data));
+    out.extend_from_slice(&base[idat_start..]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("anim.png");
+    std::fs::write(&path, &out).unwrap();
+
+    let animated = stdout_json(Command::cargo_bin("ime").unwrap().arg(&path).arg("--info").assert());
+    assert_eq!(animated["animated"], true);
+    assert_eq!(animated["format"], "png");
+
+    let plain = stdout_json(Command::cargo_bin("ime").unwrap().arg(fixture("photo.png")).arg("--info").assert());
+    assert_eq!(plain["animated"], false);
+}
+
+#[test]
+fn tiff_reads_metadata_and_dimensions() {
+    // TIFF is read-only: detection by magic bytes, EXIF via the TIFF parser,
+    // dimensions from IFD0 ImageWidth/ImageLength.
+    let value = stdout_json(run_read(&fixture("photo.tif")));
+    assert_eq!(value["exif"]["Make"], "TestMake");
+    assert_eq!(value["exif"]["Model"], "TestModel X1");
+    assert_eq!(value["exif"]["ImageWidth"], 1);
+    assert_eq!(value["exif"]["ImageHeight"], 1);
+
+    let info = stdout_json(Command::cargo_bin("ime").unwrap().arg(fixture("photo.tif")).arg("--info").assert());
+    assert_eq!(info["format"], "tiff");
+    assert_eq!(info["width"], 1);
+    assert_eq!(info["height"], 1);
+    assert_eq!(info["animated"], false);
+}

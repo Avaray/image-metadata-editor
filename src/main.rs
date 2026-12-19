@@ -4,6 +4,7 @@ mod exif_tags;
 mod exif_write;
 mod format;
 mod jpeg;
+mod mcp;
 mod merge;
 mod meta;
 mod png;
@@ -22,6 +23,7 @@ enum Operation {
     Set(Vec<merge::SetPayload>),
     Wipe,
     Validate(Vec<merge::SetPayload>),
+    EmbedComfyuiWorkflow(serde_json::Value),
 }
 
 enum Output {
@@ -34,6 +36,7 @@ enum Output {
 enum BatchOp<'a> {
     Set(&'a [merge::SetPayload]),
     Wipe,
+    EmbedComfyuiWorkflow(&'a serde_json::Value),
 }
 
 fn main() {
@@ -75,6 +78,9 @@ fn run() -> Result<(), Error> {
     let mut power = false;
     let mut watch = false;
     let mut expand = false;
+    let mut extract_comfyui: Option<std::path::PathBuf> = None;
+    let mut embed_comfyui: Option<std::path::PathBuf> = None;
+    let mut mcp = false;
     let mut parser = lexopt::Parser::from_env();
     while let Some(arg) = parser.next().map_err(|err| Error::usage(err.to_string()))? {
         match arg {
@@ -122,6 +128,15 @@ fn run() -> Result<(), Error> {
                 report = Some(std::path::PathBuf::from(value));
             }
             lexopt::Arg::Long("json-errors") => {}
+            lexopt::Arg::Long("extract-comfyui-workflow") => {
+                let value = parser.value().map_err(|_| Error::usage("--extract-comfyui-workflow requires an output path"))?;
+                extract_comfyui = Some(std::path::PathBuf::from(value));
+            }
+            lexopt::Arg::Long("embed-comfyui-workflow") => {
+                let value = parser.value().map_err(|_| Error::usage("--embed-comfyui-workflow requires a workflow file path"))?;
+                embed_comfyui = Some(std::path::PathBuf::from(value));
+            }
+            lexopt::Arg::Long("mcp") => mcp = true,
             lexopt::Arg::Short('r') | lexopt::Arg::Long("recursive") => recursive = true,
             lexopt::Arg::Short('t') | lexopt::Arg::Long("tui") => tui = true,
             lexopt::Arg::Short('p') | lexopt::Arg::Long("power") => power = true,
@@ -141,7 +156,7 @@ fn run() -> Result<(), Error> {
     if !sets.is_empty() && wipe {
         return Err(Error::usage("--set and --wipe are mutually exclusive"));
     }
-    let writing = !sets.is_empty() || wipe;
+    let writing = !sets.is_empty() || wipe || embed_comfyui.is_some();
     if output.is_some() && !writing {
         return Err(Error::usage("--output requires --set or --wipe"));
     }
@@ -209,6 +224,40 @@ fn run() -> Result<(), Error> {
             return Err(Error::usage("--info cannot be used with --recursive"));
         }
     }
+    if extract_comfyui.is_some() {
+        if embed_comfyui.is_some() {
+            return Err(Error::usage("--extract-comfyui-workflow and --embed-comfyui-workflow are mutually exclusive"));
+        }
+        if !sets.is_empty() || wipe {
+            return Err(Error::usage("--extract-comfyui-workflow cannot be used with --set or --wipe"));
+        }
+        if output.is_some() || dry_run || diff || backup {
+            return Err(Error::usage("--extract-comfyui-workflow cannot be used with --output, --dry-run, --diff, or --backup"));
+        }
+        if recursive {
+            return Err(Error::usage("--extract-comfyui-workflow cannot be used with --recursive"));
+        }
+        if report.is_some() {
+            return Err(Error::usage("--extract-comfyui-workflow cannot be used with --report"));
+        }
+        if tui || list_tags || info {
+            return Err(Error::usage("--extract-comfyui-workflow cannot be used with --tui, --list-tags, or --info"));
+        }
+        if projection.active() {
+            return Err(Error::usage("--extract-comfyui-workflow cannot be combined with --select, --no-exif, --no-custom, or --truncate"));
+        }
+    }
+    if embed_comfyui.is_some() {
+        if !sets.is_empty() || wipe {
+            return Err(Error::usage("--embed-comfyui-workflow cannot be combined with --set or --wipe"));
+        }
+        if validate {
+            return Err(Error::usage("--embed-comfyui-workflow cannot be combined with --validate"));
+        }
+    }
+    if mcp && (file.is_some() || writing || output.is_some() || dry_run || diff || validate || backup || report.is_some() || recursive || tui || info || list_tags || extract_comfyui.is_some() || projection.active()) {
+        return Err(Error::usage("--mcp cannot be combined with other arguments"));
+    }
     if report.as_deref().is_some_and(|path| path.as_os_str() == "-") {
         return Err(Error::usage("--report requires a file path ('-' is not supported)"));
     }
@@ -223,6 +272,9 @@ fn run() -> Result<(), Error> {
     }
     if tui && (writing || output.is_some() || dry_run || recursive) {
         return Err(Error::usage("--tui cannot be combined with --set, --wipe, --dry-run, --output, or --recursive"));
+    }
+    if mcp {
+        return mcp::serve_mcp();
     }
     if list_tags {
         if file.is_some() {
@@ -264,6 +316,9 @@ fn run() -> Result<(), Error> {
     if stdin_image && sets.iter().any(|set| set.as_os_str() == "-") {
         return Err(Error::usage("stdin cannot serve both <file> and --set at once"));
     }
+    if stdin_image && embed_comfyui.as_deref().is_some_and(|path| path.as_os_str() == "-") {
+        return Err(Error::usage("stdin cannot serve both <file> and --embed-comfyui-workflow at once"));
+    }
     if info {
         if stdin_image {
             let bytes = read_input(&file)?;
@@ -276,6 +331,18 @@ fn run() -> Result<(), Error> {
         return print_info(&file.display().to_string(), &bytes);
     }
 
+    if let Some(out_path) = &extract_comfyui {
+        if stdin_image {
+            let bytes = read_input(&file)?;
+            return extract_comfyui_workflow("<stdin>", &bytes, out_path);
+        }
+        if matches!(std::fs::metadata(&file), Ok(kind) if kind.is_dir()) {
+            return Err(Error::usage("--extract-comfyui-workflow cannot be used with a directory"));
+        }
+        let bytes = read_input(&file)?;
+        return extract_comfyui_workflow(&file.display().to_string(), &bytes, out_path);
+    }
+
     // Resolve `--set` sources (inline, `-`/stdin, `@<path>`/file), then
     // validate every payload once, before any file is read or touched.
     let mut payloads = Vec::with_capacity(sets.len());
@@ -283,8 +350,15 @@ fn run() -> Result<(), Error> {
         payloads.push(merge::parse_set_payload(&resolve_payload(set)?)?);
     }
 
+    let embed_workflow = match &embed_comfyui {
+        Some(source) => Some(resolve_comfyui_workflow(source)?),
+        None => None,
+    };
+
     let operation = if validate {
         Operation::Validate(payloads)
+    } else if let Some(workflow) = embed_workflow {
+        Operation::EmbedComfyuiWorkflow(workflow)
     } else if wipe {
         Operation::Wipe
     } else if payloads.is_empty() {
@@ -330,7 +404,7 @@ struct RunOptions<'a> {
 
 /// Run one file and report `(changed, dropped_unknown_tags)` for `--report`.
 fn run_single(display: &str, in_place: Option<&std::path::Path>, bytes: &[u8], operation: Operation, output: Output, options: &RunOptions) -> Result<(bool, usize), Error> {
-    let detected = format::detect(bytes).ok_or_else(|| Error::runtime(format!("unsupported image format in {display}: expected PNG, JPEG, or WebP (detected by magic bytes)")))?;
+    let detected = format::detect(bytes).ok_or_else(|| Error::runtime(format!("unsupported image format in {display}: expected PNG, JPEG, WebP, or TIFF (detected by magic bytes)")))?;
     match operation {
         Operation::Read => {
             let metadata = meta::read_metadata(bytes, detected)?;
@@ -340,6 +414,17 @@ fn run_single(display: &str, in_place: Option<&std::path::Path>, bytes: &[u8], o
             Ok((false, 0))
         }
         Operation::Set(payloads) => {
+            let outcome = write::apply_set(bytes, detected, &payloads)?;
+            let summary = (outcome.changed, outcome.unknown_tags);
+            if options.dry_run || options.diff {
+                finish_dry_run(bytes, &outcome, detected, options.diff)?;
+            } else {
+                finish_write(in_place, output, bytes, outcome, detected, options.backup)?;
+            }
+            Ok(summary)
+        }
+        Operation::EmbedComfyuiWorkflow(workflow) => {
+            let payloads = comfyui_payloads(detected, &workflow);
             let outcome = write::apply_set(bytes, detected, &payloads)?;
             let summary = (outcome.changed, outcome.unknown_tags);
             if options.dry_run || options.diff {
@@ -532,7 +617,7 @@ fn finish_write(in_place: Option<&std::path::Path>, output: Output, source: &[u8
 /// Copy `path` to `<path>.bak` before an in-place rewrite (`--backup`).
 /// Fails closed: when the copy cannot be made, the write is aborted so a
 /// requested backup is never silently skipped.
-fn backup_file(path: &std::path::Path) -> Result<(), Error> {
+pub(crate) fn backup_file(path: &std::path::Path) -> Result<(), Error> {
     let mut backup_path = path.as_os_str().to_os_string();
     backup_path.push(".bak");
     let backup_path = std::path::PathBuf::from(backup_path);
@@ -646,6 +731,10 @@ fn run_batch(dir: &std::path::Path, recursive: bool, operation: Operation, optio
             let op = BatchOp::Wipe;
             if options.dry_run || options.diff { batch_dry_run(&entries, &op, options) } else { batch_write(&entries, &op, options) }
         }
+        Operation::EmbedComfyuiWorkflow(workflow) => {
+            let op = BatchOp::EmbedComfyuiWorkflow(&workflow);
+            if options.dry_run || options.diff { batch_dry_run(&entries, &op, options) } else { batch_write(&entries, &op, options) }
+        }
     }
 }
 
@@ -708,7 +797,7 @@ fn batch_validate(entries: &[batch::Entry], payloads: &[merge::SetPayload], opti
             batch::Entry::Work { path } => {
                 let display = path.display().to_string();
                 let outcome = std::fs::read(path).map_err(|err| Error::runtime(format!("cannot read file: {err}"))).and_then(|bytes| {
-                    let detected = format::detect(&bytes).ok_or_else(|| Error::runtime("unsupported image format: expected PNG, JPEG, or WebP (detected by magic bytes)"))?;
+                    let detected = format::detect(&bytes).ok_or_else(|| Error::runtime("unsupported image format: expected PNG, JPEG, WebP, or TIFF (detected by magic bytes)"))?;
                     validate_bytes(&bytes, detected, payloads)
                 });
                 match outcome {
@@ -831,16 +920,23 @@ fn batch_write(entries: &[batch::Entry], op: &BatchOp, options: &RunOptions) -> 
 /// Print the `--info` document: file facts (format, size, dimensions from
 /// the header) plus metadata presence counts, without dumping the tags.
 fn print_info(path: &str, bytes: &[u8]) -> Result<(), Error> {
-    let detected = format::detect(bytes).ok_or_else(|| Error::runtime(format!("unsupported image format in '{path}': expected PNG, JPEG, or WebP (detected by magic bytes)")))?;
+    print_json(&info_value(path, bytes)?)
+}
+
+/// Build the `--info` document for one image (also served by the MCP server).
+pub(crate) fn info_value(path: &str, bytes: &[u8]) -> Result<serde_json::Value, Error> {
+    let detected = format::detect(bytes).ok_or_else(|| Error::runtime(format!("unsupported image format in '{path}': expected PNG, JPEG, WebP, or TIFF (detected by magic bytes)")))?;
     let metadata = meta::read_metadata(bytes, detected)?;
+    let animated = detected == format::ImageFormat::Png && png::parse(bytes).is_ok_and(|chunks| png::is_animated(&chunks));
     let dimensions = format::dimensions(bytes, detected);
     let custom_key_count = metadata.custom.as_ref().map_or(0, |custom| custom.len());
-    print_json(&serde_json::json!({
+    Ok(serde_json::json!({
         "path": path,
         "format": detected.name(),
         "size_bytes": bytes.len(),
         "width": dimensions.map(|(width, _)| width),
         "height": dimensions.map(|(_, height)| height),
+        "animated": animated,
         "has_exif": metadata.has_exif,
         "exif_tag_count": metadata.exif.len(),
         "has_custom": custom_key_count > 0,
@@ -851,16 +947,20 @@ fn print_info(path: &str, bytes: &[u8]) -> Result<(), Error> {
 
 fn read_batch_file(path: &std::path::Path) -> Result<serde_json::Value, Error> {
     let bytes = std::fs::read(path).map_err(|err| Error::runtime(format!("cannot read file: {err}")))?;
-    let detected = format::detect(&bytes).ok_or_else(|| Error::runtime("unsupported image format: expected PNG, JPEG, or WebP (detected by magic bytes)"))?;
+    let detected = format::detect(&bytes).ok_or_else(|| Error::runtime("unsupported image format: expected PNG, JPEG, WebP, or TIFF (detected by magic bytes)"))?;
     Ok(meta::read_metadata(&bytes, detected)?.to_value())
 }
 
 fn dry_run_batch_file(path: &std::path::Path, op: &BatchOp, diff: bool) -> Result<(serde_json::Value, bool, usize), Error> {
     let bytes = std::fs::read(path).map_err(|err| Error::runtime(format!("cannot read file: {err}")))?;
-    let detected = format::detect(&bytes).ok_or_else(|| Error::runtime("unsupported image format: expected PNG, JPEG, or WebP (detected by magic bytes)"))?;
+    let detected = format::detect(&bytes).ok_or_else(|| Error::runtime("unsupported image format: expected PNG, JPEG, WebP, or TIFF (detected by magic bytes)"))?;
     let outcome = match op {
         BatchOp::Set(payloads) => write::apply_set(&bytes, detected, payloads)?,
         BatchOp::Wipe => write::apply_wipe(&bytes, detected)?,
+        BatchOp::EmbedComfyuiWorkflow(workflow) => {
+            let payloads = comfyui_payloads(detected, workflow);
+            write::apply_set(&bytes, detected, &payloads)?
+        }
     };
     write::verify(&bytes, &outcome.bytes, detected)?;
     if outcome.unknown_tags > 0 {
@@ -874,10 +974,14 @@ fn dry_run_batch_file(path: &std::path::Path, op: &BatchOp, diff: bool) -> Resul
 
 fn apply_batch_write(path: &std::path::Path, op: &BatchOp, backup: bool) -> Result<(bool, usize), Error> {
     let bytes = std::fs::read(path).map_err(|err| Error::runtime(format!("cannot read file: {err}")))?;
-    let detected = format::detect(&bytes).ok_or_else(|| Error::runtime("unsupported image format: expected PNG, JPEG, or WebP (detected by magic bytes)"))?;
+    let detected = format::detect(&bytes).ok_or_else(|| Error::runtime("unsupported image format: expected PNG, JPEG, WebP, or TIFF (detected by magic bytes)"))?;
     let outcome = match op {
         BatchOp::Set(payloads) => write::apply_set(&bytes, detected, payloads)?,
         BatchOp::Wipe => write::apply_wipe(&bytes, detected)?,
+        BatchOp::EmbedComfyuiWorkflow(workflow) => {
+            let payloads = comfyui_payloads(detected, workflow);
+            write::apply_set(&bytes, detected, &payloads)?
+        }
     };
     if !outcome.changed {
         return Ok((false, 0));
@@ -889,6 +993,53 @@ fn apply_batch_write(path: &std::path::Path, op: &BatchOp, backup: bool) -> Resu
     }
     write::write_atomic(path, &outcome.bytes)?;
     Ok(summary)
+}
+
+/// The `--set`-shaped payloads embedding a ComfyUI workflow document:
+/// `custom.PngText.workflow` on PNG (where ComfyUI stores it natively),
+/// `custom.UserComment.workflow` on the EXIF-carried formats. Two payloads:
+/// the first deletes any previous workflow (deep-merge would otherwise keep
+/// stale keys from the old document), the second installs the new one.
+fn comfyui_payloads(format: format::ImageFormat, workflow: &serde_json::Value) -> [merge::SetPayload; 2] {
+    let section = if format == format::ImageFormat::Png { "PngText" } else { "UserComment" };
+    let mut clear_inner = serde_json::Map::new();
+    clear_inner.insert("workflow".to_string(), serde_json::Value::Null);
+    let mut clear_custom = serde_json::Map::new();
+    clear_custom.insert(section.to_string(), serde_json::Value::Object(clear_inner));
+    let mut inner = serde_json::Map::new();
+    inner.insert("workflow".to_string(), workflow.clone());
+    let mut custom = serde_json::Map::new();
+    custom.insert(section.to_string(), serde_json::Value::Object(inner));
+    [merge::SetPayload { exif: None, custom: Some(merge::SetSection::Merge(clear_custom)) }, merge::SetPayload { exif: None, custom: Some(merge::SetSection::Merge(custom)) }]
+}
+
+/// Read and parse a ComfyUI workflow JSON document (`-` reads stdin). The
+/// document must be a JSON object, as exported by ComfyUI.
+fn resolve_comfyui_workflow(source: &std::path::Path) -> Result<serde_json::Value, Error> {
+    let text = if source.as_os_str() == "-" {
+        let mut text = String::new();
+        std::io::stdin().read_to_string(&mut text).map_err(|err| Error::runtime(format!("cannot read ComfyUI workflow from stdin: {err}")))?;
+        text
+    } else {
+        std::fs::read_to_string(source).map_err(|err| Error::runtime(format!("cannot read ComfyUI workflow file '{}': {err}", source.display())))?
+    };
+    let value: serde_json::Value = serde_json::from_str(&text).map_err(|err| Error::runtime(format!("invalid ComfyUI workflow JSON in '{}': {err}", source.display())))?;
+    if !value.is_object() {
+        return Err(Error::runtime(format!("invalid ComfyUI workflow in '{}': expected a JSON object", source.display())));
+    }
+    Ok(value)
+}
+
+/// Extract the embedded ComfyUI workflow (`custom.PngText.workflow` on PNG,
+/// `custom.UserComment.workflow` elsewhere) as pretty JSON to `out`
+/// (`-` writes to stdout).
+fn extract_comfyui_workflow(display: &str, bytes: &[u8], out: &std::path::Path) -> Result<(), Error> {
+    let detected = format::detect(bytes).ok_or_else(|| Error::runtime(format!("unsupported image format in {display}: expected PNG, JPEG, WebP, or TIFF (detected by magic bytes)")))?;
+    let metadata = meta::read_metadata(bytes, detected)?;
+    let workflow = metadata.custom.as_ref().and_then(|custom| custom.get("PngText").and_then(|png_text| png_text.get("workflow"))).or_else(|| metadata.custom.as_ref().and_then(|custom| custom.get("UserComment")).and_then(|user_comment| user_comment.get("workflow"))).ok_or_else(|| Error::runtime(format!("no ComfyUI workflow found in {display}")))?;
+    let mut text = serde_json::to_string_pretty(workflow).map_err(|err| Error::runtime(format!("cannot encode ComfyUI workflow as JSON: {err}")))?;
+    text.push('\n');
+    if out.as_os_str() == "-" { write::write_stdout(text.as_bytes()) } else { std::fs::write(out, text).map_err(|err| Error::runtime(format!("cannot write ComfyUI workflow to '{}': {err}", out.display()))) }
 }
 
 /// Resolve one `--set` argument to its payload text: `-` reads stdin, `@<path>`
@@ -931,7 +1082,7 @@ fn read_input(path: &std::path::Path) -> Result<Vec<u8>, Error> {
 
 fn print_help() -> Result<(), Error> {
     let text = format!(
-        "ime {} — read, write, and wipe metadata in PNG, JPEG, and WebP files.\n\nUsage:\n  ime <file>                          Print all metadata as JSON to stdout (use - for stdin)\n  ime <file> --info                   Print file facts (format, size, dimensions, tag counts)\n  ime <dir> [--recursive]             Print {{\"<path>\": <metadata>}} for every image in the directory\n  ime <file|dir> --set <JSON>         Merge a JSON object into the metadata (repeatable)\n  ime <file|dir> --wipe               Remove all metadata\n  ime <file|dir> --set <JSON> --dry-run  Print the would-be result without writing anything\n  ime <file> --set <JSON> -o <path>   Write the result to <path> instead (use - for stdout)\n  ime [--tui] [<path>]                Open the interactive TUI (default directory: current)\n  ime --help                          Print this help and exit\n  ime --version                       Print the version number and exit\n\n<JSON> is inline JSON5, - (read the payload from stdin), or @<path> (read it from a file).\n--set and --wipe are mutually exclusive; --output works on a single file only.\nWith stdin input and no --output, write results go to stdout.\n--power skips TUI confirmations; --watch live-refreshes the TUI file list.\n--expand (-x) shows object keys / array items inline in the metadata panel.\nReads accept --select <path,...> (dotted paths to keep), --no-exif, --no-custom,\nand --truncate <chars> (cut long strings) to shrink the printed JSON.\n--backup copies each rewritten file to <file>.bak before --set/--wipe writes it.\n",
+        "ime {} — read, write, and wipe metadata in PNG, JPEG, and WebP files.\n\nUsage:\n  ime <file>                          Print all metadata as JSON to stdout (use - for stdin)\n  ime <file> --info                   Print file facts (format, size, dimensions, tag counts)\n  ime <dir> [--recursive]             Print {{\"<path>\": <metadata>}} for every image in the directory\n  ime <file|dir> --set <JSON>         Merge a JSON object into the metadata (repeatable)\n  ime <file|dir> --wipe               Remove all metadata\n  ime <file|dir> --set <JSON> --dry-run  Print the would-be result without writing anything\n  ime <file> --set <JSON> -o <path>   Write the result to <path> instead (use - for stdout)\n  ime <file> --extract-comfyui-workflow <path>  Extract the embedded ComfyUI workflow as JSON (- for stdout)\n  ime <file> --embed-comfyui-workflow <path>    Embed a ComfyUI workflow JSON file (- reads stdin)\n  ime [--tui] [<path>]                Open the interactive TUI (default directory: current)\n  ime --help                          Print this help and exit\n  ime --version                       Print the version number and exit\n\n<JSON> is inline JSON5, - (read the payload from stdin), or @<path> (read it from a file).\n--set and --wipe are mutually exclusive; --output works on a single file only.\nWith stdin input and no --output, write results go to stdout.\n--power skips TUI confirmations; --watch live-refreshes the TUI file list.\n--expand (-x) shows object keys / array items inline in the metadata panel.\nReads accept --select <path,...> (dotted paths to keep), --no-exif, --no-custom,\nand --truncate <chars> (cut long strings) to shrink the printed JSON.\n--backup copies each rewritten file to <file>.bak before --set/--wipe writes it.\n",
         env!("CARGO_PKG_VERSION")
     );
     write::write_stdout(text.as_bytes())

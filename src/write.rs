@@ -35,6 +35,9 @@ pub struct WriteOutcome {
 /// Compute the `--set` result: deep-merge the pre-parsed payloads in order
 /// onto the file's current metadata, and encode the difference.
 pub fn apply_set(source: &[u8], format: ImageFormat, payloads: &[merge::SetPayload]) -> Result<WriteOutcome, Error> {
+    if format == ImageFormat::Tiff {
+        return Err(Error::runtime("TIFF files are read-only: metadata writing is not supported for TIFF"));
+    }
     let current = meta::read_metadata(source, format)?;
     let mut merged_exif = current.exif.clone();
     let mut merged_custom = current.custom.clone();
@@ -102,6 +105,7 @@ pub fn apply_set(source: &[u8], format: ImageFormat, payloads: &[merge::SetPaylo
                 result = apply_png_custom(&result, merged_custom.as_ref())?;
             }
         }
+        ImageFormat::Tiff => return Err(Error::runtime("TIFF files are read-only: metadata writing is not supported for TIFF")),
         ImageFormat::Jpeg | ImageFormat::Webp => {
             if custom_changed {
                 apply_jpeg_custom(&mut sets, &mut deletes, merged_custom.as_ref())?;
@@ -120,6 +124,7 @@ pub fn apply_wipe(source: &[u8], format: ImageFormat) -> Result<WriteOutcome, Er
         ImageFormat::Png => png::wipe(source)?,
         ImageFormat::Jpeg => jpeg::wipe(source)?,
         ImageFormat::Webp => webp::wipe(source)?,
+        ImageFormat::Tiff => return Err(Error::runtime("TIFF files are read-only: metadata writing is not supported for TIFF")),
     };
     let changed = result != source;
     Ok(WriteOutcome { bytes: result, changed, unknown_tags: 0 })
@@ -224,6 +229,7 @@ fn run_little_exif(buffer: &mut Vec<u8>, format: ImageFormat, sets: Vec<ExifTag>
         ImageFormat::Png => FileExtension::PNG { as_zTXt_chunk: true },
         ImageFormat::Jpeg => FileExtension::JPEG,
         ImageFormat::Webp => FileExtension::WEBP,
+        ImageFormat::Tiff => return Err(Error::runtime("TIFF files are read-only: metadata writing is not supported for TIFF")),
     };
     // A non-EXIF APP1 segment (usually XMP) ahead of the EXIF segment makes
     // little_exif misparse the file; strip such segments for the rewrite and
@@ -275,6 +281,7 @@ fn image_data(bytes: &[u8], format: ImageFormat) -> Result<Vec<u8>, Error> {
         ImageFormat::Png => png::image_data(bytes)?,
         ImageFormat::Jpeg => jpeg::image_data(bytes)?,
         ImageFormat::Webp => webp::image_data(bytes)?,
+        ImageFormat::Tiff => return Err(Error::runtime("TIFF files are read-only")),
     };
     if data.is_empty() {
         return Err(Error::runtime("post-write verification failed: image data missing"));

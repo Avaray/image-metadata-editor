@@ -3,7 +3,7 @@ mod common;
 use predicates::prelude::*;
 use serde_json::Value;
 
-use common::{read_json, run_ime, work_copy};
+use common::{png_chunk_types, read_json, run_ime, work_copy};
 
 #[test]
 fn wipe_backup_keeps_original_bytes() {
@@ -105,4 +105,81 @@ fn wipe_with_output_leaves_original_untouched() {
     run_ime().arg(&path).arg("--wipe").arg("--output").arg(&out).assert().success();
     assert_eq!(std::fs::read(&path).unwrap(), before, "original must be untouched");
     assert_eq!(read_json(&out), Value::Object(Default::default()));
+}
+
+/// Bitwise CRC-32 (ISO-HDLC), for crafting PNG chunks in tests.
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &byte in data {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (0u32.wrapping_sub(crc & 1)));
+        }
+    }
+    !crc
+}
+
+fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let mut out = (data.len() as u32).to_be_bytes().to_vec();
+    out.extend_from_slice(kind);
+    out.extend_from_slice(data);
+    let mut crc_input = kind.to_vec();
+    crc_input.extend_from_slice(data);
+    out.extend_from_slice(&crc32(&crc_input).to_be_bytes());
+    out
+}
+
+fn fctl(seq: u32) -> Vec<u8> {
+    let mut data = Vec::with_capacity(26);
+    data.extend_from_slice(&seq.to_be_bytes());
+    data.extend_from_slice(&1u32.to_be_bytes()); // width
+    data.extend_from_slice(&1u32.to_be_bytes()); // height
+    data.extend_from_slice(&0u32.to_be_bytes()); // x
+    data.extend_from_slice(&0u32.to_be_bytes()); // y
+    data.extend_from_slice(&1u16.to_be_bytes()); // delay numerator
+    data.extend_from_slice(&30u16.to_be_bytes()); // delay denominator
+    data.push(0); // dispose
+    data.push(0); // blend
+    png_chunk(b"fcTL", &data)
+}
+
+/// `photo.png` turned into a two-frame APNG: `acTL` + first `fcTL` before
+/// `IDAT`, second `fcTL` + `fdAT` right after it.
+fn crafted_apng() -> Vec<u8> {
+    let base = std::fs::read(common::fixture("photo.png")).unwrap();
+    let mut pos = 8;
+    let (idat_start, idat_end) = loop {
+        let len = u32::from_be_bytes(base[pos..pos + 4].try_into().unwrap()) as usize;
+        if &base[pos + 4..pos + 8] == b"IDAT" {
+            break (pos, pos + 12 + len);
+        }
+        pos += 12 + len;
+    };
+    let mut actl_data = 2u32.to_be_bytes().to_vec(); // num_frames
+    actl_data.extend_from_slice(&0u32.to_be_bytes()); // num_plays
+    let mut fdat_data = 2u32.to_be_bytes().to_vec(); // sequence number
+    fdat_data.extend_from_slice(b"frame-data");
+    let mut out = base[..idat_start].to_vec();
+    out.extend_from_slice(&png_chunk(b"acTL", &actl_data));
+    out.extend_from_slice(&fctl(0));
+    out.extend_from_slice(&base[idat_start..idat_end]);
+    out.extend_from_slice(&fctl(1));
+    out.extend_from_slice(&png_chunk(b"fdAT", &fdat_data));
+    out.extend_from_slice(&base[idat_end..]);
+    out
+}
+
+#[test]
+fn wipe_preserves_apng_animation_chunks() {
+    let (_dir, path) = work_copy("photo.png");
+    std::fs::write(&path, crafted_apng()).unwrap();
+
+    run_ime().arg(&path).arg("--wipe").assert().success();
+
+    let types = png_chunk_types(&std::fs::read(&path).unwrap());
+    assert_eq!(types.iter().filter(|kind| kind.as_str() == "fcTL").count(), 2, "both frame control chunks must survive: {types:?}");
+    for kept in ["acTL", "fdAT", "IDAT", "IEND"] {
+        assert!(types.iter().any(|kind| kind == kept), "{kept} must survive wipe: {types:?}");
+    }
+    assert!(!types.iter().any(|kind| kind == "tEXt"), "metadata chunks must still be wiped: {types:?}");
 }
