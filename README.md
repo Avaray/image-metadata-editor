@@ -1,6 +1,6 @@
-﻿# 🧬 IME
+﻿# 🧬 ime
 
-**IME** (Image Metadata Editor) is a fast, lightweight, and portable [CLI](https://en.wikipedia.org/wiki/Command-line_interface) written in [Rust](https://www.rust-lang.org/) for **reading**, **writing**, and **wiping** [metadata](https://en.wikipedia.org/wiki/Metadata) in `.png`, `.jpg`, and `.webp` files, with [JSON](https://en.wikipedia.org/wiki/JSON) input and output. It includes a built-in interactive terminal UI (TUI) for browsing and editing metadata visually.
+**ime** (Image Metadata Editor) is a fast, lightweight, and portable [CLI](https://en.wikipedia.org/wiki/Command-line_interface) written in [Rust](https://www.rust-lang.org/) for **reading**, **writing**, and **wiping** [metadata](https://en.wikipedia.org/wiki/Metadata) in `.png`, `.jpg`, and `.webp` files, with [JSON](https://en.wikipedia.org/wiki/JSON) input and output. It includes a built-in interactive [terminal UI](https://en.wikipedia.org/wiki/Text-based_user_interface) (TUI) for browsing and editing metadata visually.
 
 Zero loss in quality: `ime` edits only metadata and never touches your pixels.
 
