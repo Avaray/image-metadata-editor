@@ -818,7 +818,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: module-wheels-${{ matrix.os }}-${{ matrix.target }}
-          path: dist/*.whl
+          path: python-module/dist/*.whl
 
   publish-pypi-module:
     name: Publish Python module to PyPI
