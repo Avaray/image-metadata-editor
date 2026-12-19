@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.3] - 2026-12-19
+
+### Fixed
+- **Stack overflow on deeply nested JSON**: a `--set` payload or a stored metadata string nesting objects/arrays deeper than 128 levels crashed the process with a stack overflow (the recursive JSON5 parser has no depth limit of its own). Payloads past the cap are now rejected with a runtime error, and stored strings past the cap are returned unembedded instead of recursing into an abort.
+- **Compressed text chunk zip bombs**: PNG `zTXt`/`iTXt` and raw-profile chunks were inflated without bound — a 389 KB file could expand to 400 MB and stall the read for tens of seconds. Decompression is now capped at 32 MiB per chunk; chunks past the cap are treated as undecodable and skipped, like corrupt ones.
+- **File permissions on rewrite**: the atomic in-place rewrite swapped in a fresh temp file with umask-based permissions, so a `0600` file came back world-readable. The destination's permissions are now carried over to the temp file before the rename.
+- **PyPI provenance**: wheels are again published with attestations, directly from the release workflow. (2.1.2 was published without provenance while the reusable-workflow attestation mismatch — token publisher vs. signer workflow — was worked around; the publish job now runs inline in `release.yml` so both sides agree.)
+
 ## [2.1.2] - 2026-12-19
 
 ### Fixed
