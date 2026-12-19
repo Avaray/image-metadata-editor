@@ -40,6 +40,22 @@ pip install image-metadata-editor
 pipx run image-metadata-editor photo.jpg
 ```
 
+### Python module
+
+The same library is also available as a Python package ([`image-metadata-editor-py`](https://pypi.org/project/image-metadata-editor-py/)) for Python ≥ 3.11. Import it as `ime`:
+
+```bash
+pip install image-metadata-editor-py
+```
+
+```python
+import ime
+
+metadata = ime.read_metadata("photo.png")
+ime.set_metadata("photo.png", {"exif": {"Make": "Canon"}})
+print(ime.info("photo.png")["format"])
+```
+
 ### Using JavaScript package managers
 
 If you work in the [JavaScript ecosystem](https://stateofjs.com/en-US), you are probably familiar with package managers such as [NPM](https://docs.npmjs.com/downloading-and-installing-packages-globally), [PNPM](https://pnpm.io/global-packages), [Bun](https://bun.com/docs/pm/cli/install#global-packages), and others. You can use them to install `@avaray/ime` globally or run it without installing it. The installed executable is always called `ime`.
