@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.1] - 2026-12-19
+
+### Fixed
+- **Python module CI**: the module wheel builds in the release workflow failed on every platform because the job never checked out the sources (`cwd …/python-module does not exist`); the build job now checks out the repository like the binary wheel job.
+
 ## [2.3.0] - 2026-12-19
 
 ### Added
