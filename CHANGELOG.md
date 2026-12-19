@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-19
+
+### Added
+- **MCP server mode**: `ime --mcp` serves `ime_read_metadata`, `ime_info`, `ime_set_metadata`, and `ime_wipe_metadata` tools over the Model Context Protocol (stdio JSON-RPC) for AI agents, with JSON Schema inputs.
+- **ComfyUI workflow flags**: `--extract-comfyui-workflow <path>` writes the embedded ComfyUI workflow (`PngText.workflow` on PNG, `UserComment.workflow` elsewhere) as JSON; `--embed-comfyui-workflow <path>` embeds a workflow document, replacing any previously embedded one as a whole.
+- **TIFF reading**: TIFF files (including DNG) are now recognized by magic bytes and their metadata can be read, with dimensions from IFD0. TIFF stays read-only — `--set` and `--wipe` refuse it with a clear error.
+
+### Fixed
+- **APNG-safe wipe**: `--wipe` no longer drops the `acTL`/`fcTL`/`fdAT` animation chunks, which silently turned animated PNGs into static images. `--info` now reports `animated`, and post-write verification covers `fdAT` frame data, so a rewrite that would lose animation frames fails cleanly instead.
+
 ## [2.1.3] - 2026-12-19
 
 ### Fixed
