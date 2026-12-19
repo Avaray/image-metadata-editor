@@ -777,3 +777,64 @@ jobs:
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           skip-existing: true
+
+  build-pypi-module-wheels:
+    name: Build Python module wheel (${{ matrix.os }} / ${{ matrix.target }})
+    needs: [check-version, finalize-release]
+    if: needs.check-version.outputs.is_new_version == 'true' && !failure() && !cancelled() && needs.finalize-release.outputs.complete == 'true' && needs.finalize-release.outputs.superseded != 'true' && (github.event_name != 'workflow_dispatch' || github.event.inputs.full_publish == 'true')
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64
+            manylinux: '2_28'
+          - os: ubuntu-latest
+            target: aarch64
+            manylinux: '2_28'
+          - os: windows-latest
+            target: x64
+            manylinux: 'auto'
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            manylinux: 'auto'
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            manylinux: 'auto'
+    steps:
+      - name: Build wheel
+        uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          working-directory: python-module
+          args: --release --out dist
+
+      - name: Upload wheel artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: module-wheels-${{ matrix.os }}-${{ matrix.target }}
+          path: dist/*.whl
+
+  publish-pypi-module:
+    name: Publish Python module to PyPI
+    needs: build-pypi-module-wheels
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/image-metadata-editor-py/
+    permissions:
+      id-token: write
+    steps:
+      - name: Download wheel artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: module-wheels-*
+          merge-multiple: true
+          path: dist
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true
