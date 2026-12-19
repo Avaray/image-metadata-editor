@@ -803,6 +803,9 @@ jobs:
             target: aarch64-apple-darwin
             manylinux: 'auto'
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
       - name: Build wheel
         uses: PyO3/maturin-action@v1
         with:
