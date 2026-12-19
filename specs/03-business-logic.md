@@ -23,7 +23,7 @@
 ## `--wipe`
 
 - Removes **all** metadata possible from the file: every standard EXIF tag, every custom key, ICC color profile, and any other ancillary/non-essential chunk or segment the format allows removing.
-- Never touches the chunks/segments required to decode the image itself (e.g. PNG `IHDR`/`PLTE`/`IDAT`/`IEND`, the JPEG scan data, the WebP `VP8`/`VP8L`/`VP8X`/`ALPH` image chunks). Pixel data is always preserved bit-for-bit; `ime` never re-encodes an image.
+- Never touches the chunks/segments required to decode the image itself (e.g. PNG `IHDR`/`PLTE`/`tRNS`/`IDAT`/`IEND`, where `tRNS` holds transparency for palette/grayscale/truecolor images and is therefore kept — dropping it would change how the image looks (issue #1), the JPEG scan data, the WebP `VP8`/`VP8L`/`VP8X`/`ALPH` image chunks). Pixel data is always preserved bit-for-bit; `ime` never re-encodes an image.
 - `--wipe` and `--set` are mutually exclusive within a single invocation (wipe first, then set, doesn't apply — pick one).
 
 ## `--dry-run`

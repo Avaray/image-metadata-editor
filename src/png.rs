@@ -3,8 +3,11 @@ use crate::error::Error;
 /// PNG file signature; also the magic bytes used for format detection.
 const PNG_SIGNATURE: [u8; 8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
-/// Chunks kept by `--wipe`: exactly the critical chunks from `03-business-logic.md`.
-const WIPE_KEEP: [[u8; 4]; 4] = [*b"IHDR", *b"PLTE", *b"IDAT", *b"IEND"];
+/// Chunks kept by `--wipe`: the critical chunks from `03-business-logic.md`,
+/// plus `tRNS` — for palette/grayscale/truecolor PNGs transparency lives in
+/// `tRNS`, not in the pixels, so dropping it would change how the image
+/// looks (issue #1).
+const WIPE_KEEP: [[u8; 4]; 5] = [*b"IHDR", *b"PLTE", *b"tRNS", *b"IDAT", *b"IEND"];
 
 /// Keywords of the legacy ImageMagick raw-profile text chunks carrying EXIF.
 const RAW_PROFILE_EXIF: &str = "Raw profile type exif";

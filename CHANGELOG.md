@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.1] - 2026-12-19
+
+### Fixed
+- **PNG `--wipe` transparency**: `--wipe` no longer drops the `tRNS` chunk. For palette (and grayscale/truecolor) PNGs, transparency is stored in `tRNS` rather than in the pixels, so removing it turned transparent pixels opaque. `tRNS` is now kept like the critical chunks (#1).
+
 ## [2.1.0] - 2026-12-17
 
 ### Added

@@ -50,7 +50,7 @@ Metadata is always represented as one flat JSON object with two optional top-lev
 - **Corrupt file** (magic bytes match but the container can't be parsed): runtime error, exit `1`.
 - **Unknown tag name under `exif`**, or `"UserComment"` under `exif`: runtime error, exit `1`.
 - **Invalid `--set` JSON/JSON5**: runtime error, exit `1`.
-- **`--wipe`**: removes everything possible — all `exif` tags, the entire `custom` section, ICC color profile, and any other ancillary/non-essential chunk or segment. Only the chunks/segments strictly required to decode the image are kept (PNG `IHDR`/`PLTE`/`IDAT`/`IEND`; JPEG scan data; WebP `VP8`/`VP8L`/`VP8X`/`ALPH`). Pixel data is always bit-identical before and after.
+- **`--wipe`**: removes everything possible — all `exif` tags, the entire `custom` section, ICC color profile, and any other ancillary/non-essential chunk or segment. Only the chunks/segments strictly required to decode the image are kept (PNG `IHDR`/`PLTE`/`tRNS`/`IDAT`/`IEND`, with `tRNS` kept because it carries transparency rather than metadata (issue #1); JPEG scan data; WebP `VP8`/`VP8L`/`VP8X`/`ALPH`). Pixel data is always bit-identical before and after.
 - **`--output` targeting an existing path**: the existing file is overwritten, silently, without confirmation (same behavior as `cp`).
 - **`<file>` and `--set` both given as `-`**: usage error, exit `2` — stdin can't be consumed twice.
 - **`<file>` or `--output` set to `-` combined with a directory or `--recursive`**: usage error, exit `2` — a single stream can't stand in for a set of files. `--set -` and `--set @<path>` are unaffected and work with `--recursive` (the same payload is merged into every matched file).

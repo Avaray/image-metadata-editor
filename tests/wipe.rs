@@ -41,7 +41,21 @@ fn wipe_png_keeps_only_critical_chunks() {
     let (_dir, path) = work_copy("ancillary.png");
     run_ime().arg(&path).arg("--wipe").assert().success();
     let bytes = std::fs::read(&path).unwrap();
-    assert_eq!(common::png_chunk_types(&bytes), vec!["IHDR".to_string(), "IDAT".to_string(), "IEND".to_string()]);
+    assert_eq!(common::png_chunk_types(&bytes), vec!["IHDR".to_string(), "tRNS".to_string(), "IDAT".to_string(), "IEND".to_string()]);
+}
+
+#[test]
+fn wipe_png_keeps_trns_palette_transparency() {
+    // Regression test for issue #1: --wipe dropped tRNS, turning transparent
+    // palette pixels opaque black. tRNS holds transparency (image data),
+    // so it must survive the wipe together with bit-identical IDAT.
+    let (_dir, path) = work_copy("palette.png");
+    let before = std::fs::read(&path).unwrap();
+    assert!(common::png_chunk_types(&before).contains(&"tRNS".to_string()), "fixture must carry tRNS");
+    run_ime().arg(&path).arg("--wipe").assert().success();
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(common::png_chunk_types(&bytes).contains(&"tRNS".to_string()), "tRNS must survive --wipe: {:?}", common::png_chunk_types(&bytes));
+    assert_eq!(common::png_idat(&bytes), common::png_idat(&before), "image data must be bit-identical");
 }
 
 #[test]
