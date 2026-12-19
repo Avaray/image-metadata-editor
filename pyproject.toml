@@ -1,0 +1,15 @@
+[build-system]
+requires = ["maturin>=1.5,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "image-metadata-editor"
+description = "A fast, lightweight CLI for reading, writing, and wiping image metadata, with JSON input and output."
+readme = "README.md"
+requires-python = ">=3.8"
+license = { text = "CC-BY-NC-4.0" }
+dynamic = ["version"]
+
+[tool.maturin]
+bindings = "bin"
+manifest-path = "Cargo.toml"
