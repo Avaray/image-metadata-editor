@@ -715,11 +715,65 @@ jobs:
         run: npm publish --provenance --access public
         working-directory: npm/ime-cli
 
-  publish-pypi:
-    name: Publish to PyPI
+  build-pypi-wheels:
+    name: Build wheel (${{ matrix.os }} / ${{ matrix.target }})
     needs: [check-version, finalize-release]
     if: needs.check-version.outputs.is_new_version == 'true' && !failure() && !cancelled() && needs.finalize-release.outputs.complete == 'true' && needs.finalize-release.outputs.superseded != 'true' && (github.event_name != 'workflow_dispatch' || github.event.inputs.full_publish == 'true')
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64
+            manylinux: '2_28'
+          - os: ubuntu-latest
+            target: aarch64
+            manylinux: '2_28'
+          - os: windows-latest
+            target: x64
+            manylinux: 'auto'
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            manylinux: 'auto'
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            manylinux: 'auto'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Build wheel
+        uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          args: --release --out dist
+
+      - name: Upload wheel artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: wheels-${{ matrix.os }}-${{ matrix.target }}
+          path: dist/*.whl
+
+  publish-pypi:
+    name: Publish to PyPI
+    needs: build-pypi-wheels
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/image-metadata-editor/
     permissions:
-      contents: read
       id-token: write
-    uses: ./.github/workflows/publish-pypi.yml
+    steps:
+      - name: Download wheel artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: wheels-*
+          merge-multiple: true
+          path: dist
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true
