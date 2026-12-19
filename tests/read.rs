@@ -337,3 +337,70 @@ fn exit_codes_for_missing_file_bad_flag_and_info_flags() {
     Command::cargo_bin("ime").unwrap().arg("--help").assert().success().code(0);
     Command::cargo_bin("ime").unwrap().arg("--version").assert().success().code(0).stdout(predicate::str::contains(env!("CARGO_PKG_VERSION")));
 }
+
+/// Bitwise CRC-32 (ISO-HDLC), for crafting PNG chunks in tests.
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &byte in data {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (0u32.wrapping_sub(crc & 1)));
+        }
+    }
+    !crc
+}
+
+fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let mut out = (data.len() as u32).to_be_bytes().to_vec();
+    out.extend_from_slice(kind);
+    out.extend_from_slice(data);
+    let mut crc_input = kind.to_vec();
+    crc_input.extend_from_slice(data);
+    out.extend_from_slice(&crc32(&crc_input).to_be_bytes());
+    out
+}
+
+/// `photo.png` with `extra` inserted just before its `IEND` chunk, written
+/// to a fresh temp file.
+fn crafted_png(extra: Vec<u8>) -> (tempfile::TempDir, PathBuf) {
+    let mut bytes = std::fs::read(fixture("photo.png")).unwrap();
+    assert_eq!(&bytes[bytes.len() - 8..bytes.len() - 4], b"IEND", "fixture must end with an IEND chunk");
+    bytes.truncate(bytes.len() - 12);
+    bytes.extend_from_slice(&extra);
+    bytes.extend_from_slice(&png_chunk(b"IEND", &[]));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("crafted.png");
+    std::fs::write(&path, &bytes).unwrap();
+    (dir, path)
+}
+
+#[test]
+fn deeply_nested_custom_text_stays_a_string_instead_of_crashing() {
+    // Regression: the smart-JSON traversal recursed without a depth bound
+    // (json5 happily parses arbitrarily deep input), so a crafted text
+    // chunk aborted the process with a stack overflow.
+    let deep = format!("{}{}", "[".repeat(60_000), "]".repeat(60_000));
+    let mut text_data = b"deep\0".to_vec();
+    text_data.extend_from_slice(deep.as_bytes());
+    let (_dir, path) = crafted_png(png_chunk(b"tEXt", &text_data));
+
+    let value = stdout_json(run_read(&path));
+    assert_eq!(value["custom"]["PngText"]["deep"], Value::String(deep), "over-deep JSON must not be embedded, but must not crash either");
+}
+
+#[test]
+fn ztxt_chunk_decompressing_past_the_cap_is_skipped() {
+    // Regression: compressed text chunks were inflated without bound, so a
+    // small zTXt chunk could expand to gigabytes (zip bomb) and hang/OOM
+    // the read. The 32 MiB cap is part of the behavior under test here via
+    // a payload just past it.
+    let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&vec![b'A'; 33 * 1024 * 1024], 6);
+    let mut ztxt_data = b"bomb\0\0".to_vec();
+    ztxt_data.extend_from_slice(&compressed);
+    let (_dir, path) = crafted_png(png_chunk(b"zTXt", &ztxt_data));
+
+    let value = stdout_json(run_read(&path));
+    let png_text = &value["custom"]["PngText"];
+    assert!(png_text.get("bomb").is_none(), "over-cap chunk must be treated as undecodable: {png_text}");
+    assert_eq!(png_text["workflow"]["project"], "stage1", "sibling chunks must survive a skipped bomb chunk");
+}

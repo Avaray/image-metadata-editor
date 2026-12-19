@@ -16,9 +16,83 @@ pub enum SetSection {
     Merge(Map<String, Value>),
 }
 
+/// Maximum bracket nesting accepted in JSON/JSON5 text, mirroring the
+/// recursion limit of `serde_json`: deeper input is rejected (for `--set`
+/// payloads) or left unembedded (for stored strings) instead of recursing
+/// parser and traversal stacks until they overflow.
+pub(crate) const MAX_JSON_DEPTH: usize = 128;
+
+/// Whether `text` nests JSON objects/arrays deeper than `limit`. The scan
+/// is string- and comment-aware (JSON5 allows single-quoted strings and
+/// `//` / `/* */` comments); it is a depth bound for the recursive parsers
+/// downstream, not a validator — malformed input still fails parsing later.
+pub(crate) fn json_depth_exceeds(text: &str, limit: usize) -> bool {
+    #[derive(Clone, Copy, PartialEq)]
+    enum State {
+        Normal,
+        SingleQuoted,
+        DoubleQuoted,
+        LineComment,
+        BlockComment,
+    }
+    let bytes = text.as_bytes();
+    let mut state = State::Normal;
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        match state {
+            State::Normal => match byte {
+                b'"' => state = State::DoubleQuoted,
+                b'\'' => state = State::SingleQuoted,
+                b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                    state = State::LineComment;
+                    i += 1;
+                }
+                b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                    state = State::BlockComment;
+                    i += 1;
+                }
+                b'{' | b'[' => {
+                    depth += 1;
+                    if depth > limit {
+                        return true;
+                    }
+                }
+                b'}' | b']' => depth = depth.saturating_sub(1),
+                _ => {}
+            },
+            State::SingleQuoted | State::DoubleQuoted => {
+                let quote = if state == State::SingleQuoted { b'\'' } else { b'"' };
+                if byte == b'\\' {
+                    i += 1;
+                } else if byte == quote {
+                    state = State::Normal;
+                }
+            }
+            State::LineComment => {
+                if byte == b'\n' {
+                    state = State::Normal;
+                }
+            }
+            State::BlockComment => {
+                if byte == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    state = State::Normal;
+                    i += 1;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 /// Parse one `--set` argument as lenient JSON5, validating the
 /// `{"exif": ..., "custom": ...}` shape.
 pub fn parse_set_payload(text: &str) -> Result<SetPayload, Error> {
+    if json_depth_exceeds(text, MAX_JSON_DEPTH) {
+        return Err(Error::runtime(format!("invalid --set JSON: nesting exceeds {MAX_JSON_DEPTH} levels")));
+    }
     let value: Value = json5::from_str(text).map_err(|err| Error::runtime(format!("invalid --set JSON: {err}")))?;
     let Value::Object(root) = value else {
         return Err(Error::runtime("invalid --set JSON: expected an object with 'exif' and/or 'custom' sections"));

@@ -30,6 +30,7 @@ walkdir = "3.1"
 
 [dev-dependencies]
 assert_cmd = "2.2"
+miniz_oxide = "0.9"
 predicates = "3.1"
 tempfile = "3.27"
 

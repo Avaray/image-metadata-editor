@@ -9,6 +9,16 @@ const PNG_SIGNATURE: [u8; 8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 /// looks (issue #1).
 const WIPE_KEEP: [[u8; 4]; 5] = [*b"IHDR", *b"PLTE", *b"tRNS", *b"IDAT", *b"IEND"];
 
+/// Upper bound for one decompressed text chunk: compressed PNG text is
+/// file-controlled input, and a small chunk can expand without limit (a
+/// zip bomb). Chunks decompressing past the cap are treated as
+/// undecodable, exactly like corrupt ones.
+const MAX_DECOMPRESSED_TEXT: usize = 32 * 1024 * 1024;
+
+fn inflate_capped(data: &[u8]) -> Option<Vec<u8>> {
+    miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(data, MAX_DECOMPRESSED_TEXT).ok()
+}
+
 /// Keywords of the legacy ImageMagick raw-profile text chunks carrying EXIF.
 const RAW_PROFILE_EXIF: &str = "Raw profile type exif";
 const RAW_PROFILE_APP1: &str = "Raw profile type APP1";
@@ -124,7 +134,7 @@ fn decode_ztxt(data: &[u8]) -> Option<(String, String)> {
     if rest.first() != Some(&0) {
         return None;
     }
-    let inflated = miniz_oxide::inflate::decompress_to_vec_zlib(&rest[1..]).ok()?;
+    let inflated = inflate_capped(&rest[1..])?;
     Some((decode_keyword(keyword), latin1(&inflated)))
 }
 
@@ -137,7 +147,7 @@ fn decode_itxt(data: &[u8]) -> Option<(String, String)> {
     parts.next()?;
     parts.next()?;
     let text = parts.next()?;
-    let raw = if rest[0] == 1 { miniz_oxide::inflate::decompress_to_vec_zlib(text).ok()? } else { text.to_vec() };
+    let raw = if rest[0] == 1 { inflate_capped(text)? } else { text.to_vec() };
     Some((decode_keyword(keyword), String::from_utf8_lossy(&raw).into_owned()))
 }
 
@@ -249,7 +259,7 @@ fn raw_profile_payload(data: &[u8], compressed: bool) -> Option<(u8, Vec<u8>)> {
         if body.first() != Some(&0) {
             return None;
         }
-        let inflated = miniz_oxide::inflate::decompress_to_vec_zlib(&body[1..]).ok()?;
+        let inflated = inflate_capped(&body[1..])?;
         return decode_raw_profile(&inflated).map(|payload| (priority, payload));
     }
     decode_raw_profile(body).map(|payload| (priority, payload))

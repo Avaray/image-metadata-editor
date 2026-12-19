@@ -611,3 +611,29 @@ fn usage_errors_for_bad_combinations() {
     run_ime().arg(&path).arg("--output").arg("x.png").assert().failure().code(2);
     run_ime().arg("--set").arg("{}").assert().failure().code(2);
 }
+
+#[test]
+fn deeply_nested_set_payload_is_rejected_without_crashing() {
+    // Regression: the lenient JSON5 parser recurses without a depth limit,
+    // so a deeply nested --set payload overflowed the stack and aborted
+    // the process instead of producing a runtime error.
+    let (_dir, path) = work_copy("photo.png");
+    let before = std::fs::read(&path).unwrap();
+    let payload = format!("{{\"exif\":{{\"Make\":{}{}}}}}", "[".repeat(5_000), "]".repeat(5_000));
+    run_ime().arg(&path).arg("--set").arg(&payload).assert().failure().code(1);
+    assert_eq!(std::fs::read(&path).unwrap(), before, "a rejected payload must not touch the file");
+}
+
+#[cfg(unix)]
+#[test]
+fn in_place_set_preserves_file_permissions() {
+    // The atomic rewrite swaps in a fresh temp file; without carrying the
+    // permissions over, a 0600 file silently came back world-readable.
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (_dir, path) = work_copy("photo.png");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    run_ime().arg(&path).arg("--set").arg(r#"{"exif": {"Make": "PermMake"}}"#).assert().success();
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "rewrite must keep the original file permissions");
+}

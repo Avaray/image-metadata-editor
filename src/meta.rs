@@ -272,7 +272,11 @@ pub fn traverse_value(value: &mut Value) {
 fn traverse(value: &mut Value) {
     match value {
         Value::String(text) => {
-            if let Ok(parsed) = serde_json::from_str::<Value>(text).or_else(|_| json5::from_str::<Value>(text))
+            // The recursive parsers (json5 in particular) have no depth
+            // limit of their own: a stored string nested deeper than the
+            // cap stays a plain string instead of overflowing the stack.
+            if !crate::merge::json_depth_exceeds(text, crate::merge::MAX_JSON_DEPTH)
+                && let Ok(parsed) = serde_json::from_str::<Value>(text).or_else(|_| json5::from_str::<Value>(text))
                 && (parsed.is_object() || parsed.is_array())
             {
                 *value = parsed;

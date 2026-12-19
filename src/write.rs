@@ -295,7 +295,15 @@ pub fn write_atomic(dest: &Path, bytes: &[u8]) -> Result<(), Error> {
     for attempt in 0..100u32 {
         let temp = parent.join(format!(".ime-{pid}-{attempt}.tmp"));
         let mut file = match std::fs::OpenOptions::new().write(true).create_new(true).open(&temp) {
-            Ok(file) => file,
+            // The rename replaces the destination inode, so carry the
+            // existing file's permissions over to the temp file first:
+            // rewriting must not silently widen or narrow access to it.
+            Ok(file) => {
+                if let Ok(metadata) = std::fs::metadata(dest) {
+                    let _ = file.set_permissions(metadata.permissions());
+                }
+                file
+            }
             Err(err) => {
                 // Name taken (or a real failure like a missing directory):
                 // remember it so exhaustion reports the actual cause.
