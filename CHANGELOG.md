@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.0] - 2026-12-19
+
+### Added
+- **Python module**: the library is now also published to PyPI as [`image-metadata-editor-py`](https://pypi.org/project/image-metadata-editor-py/) (import name `ime`, Python ≥ 3.11), exposing `read_metadata`, `info`, `set_metadata`, and `wipe_metadata` functions that return dicts and raise `ValueError`/`RuntimeError` instead of exiting.
+
 ## [2.2.0] - 2026-12-19
 
 ### Added
