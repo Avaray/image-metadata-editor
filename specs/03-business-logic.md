@@ -2,7 +2,7 @@
 
 ## Supported formats
 
-- Read and write capability is supported **only** for PNG, JPEG, and WebP.
+- Read and write capability is supported **only** for PNG, JPEG, and WebP. TIFF is read-only (metadata reads only; `--set` and `--wipe` refuse TIFF files).
 - Format is identified by **magic bytes**, never by file extension:
   - PNG: `89 50 4E 47 0D 0A 1A 0A`
   - JPEG: starts with `FF D8 FF`
@@ -23,7 +23,7 @@
 ## `--wipe`
 
 - Removes **all** metadata possible from the file: every standard EXIF tag, every custom key, ICC color profile, and any other ancillary/non-essential chunk or segment the format allows removing.
-- Never touches the chunks/segments required to decode the image itself (e.g. PNG `IHDR`/`PLTE`/`tRNS`/`IDAT`/`IEND`, where `tRNS` holds transparency for palette/grayscale/truecolor images and is therefore kept — dropping it would change how the image looks (issue #1), the JPEG scan data, the WebP `VP8`/`VP8L`/`VP8X`/`ALPH` image chunks). Pixel data is always preserved bit-for-bit; `ime` never re-encodes an image.
+- Never touches the chunks/segments required to decode the image itself (e.g. PNG `IHDR`/`PLTE`/`tRNS`/`IDAT`/`IEND` (plus `acTL`/`fcTL`/`fdAT` for APNG, which carry the animation frames), where `tRNS` holds transparency for palette/grayscale/truecolor images and is therefore kept — dropping it would change how the image looks (issue #1), the JPEG scan data, the WebP `VP8`/`VP8L`/`VP8X`/`ALPH` image chunks). Pixel data is always preserved bit-for-bit; `ime` never re-encodes an image.
 - `--wipe` and `--set` are mutually exclusive within a single invocation (wipe first, then set, doesn't apply — pick one).
 
 ## `--dry-run`

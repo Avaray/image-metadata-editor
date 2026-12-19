@@ -64,12 +64,15 @@ ime [--tui] [<path>]         Open the interactive TUI (defaults to current direc
 |------|-------|-------------|
 | `--set <JSON>` | `-s` | Merge a JSON object into the metadata; repeatable |
 | `--wipe` | `-w` | Remove all metadata from the file |
+| `--extract-comfyui-workflow <path>` | | Extract the embedded ComfyUI workflow as JSON (`-` for stdout) |
+| `--embed-comfyui-workflow <path>` | | Embed a ComfyUI workflow JSON file (`-` reads stdin) |
 | `--dry-run` | | Print the would-be result without writing anything |
 | `--diff` | | Print only the keys a `--set`/`--wipe` would change, as `from`/`to` pairs |
 | `--validate` | | Check a `--set` payload without writing; per-tag diagnostics as JSON |
 | `--backup` | | Copy each rewritten file to `<file>.bak` before writing |
 | `--report <path>` | | Write a JSON outcome report (totals + per-file results) |
 | `--json-errors` | | Print errors as a JSON envelope (`error`, `kind`, `exit_code`) on stderr |
+| `--mcp` | | Serve metadata tools over MCP (stdio JSON-RPC) for AI agents |
 | `--list-tags` | | List the EXIF tags the encoder can write, with accepted value types |
 | `--info` | | Print file facts (format, size, dimensions, tag counts) as JSON |
 | `--select <paths>` | | Read-only: keep only the listed dotted paths in the output |
@@ -171,6 +174,24 @@ ime photo.jpg --select exif.Make,exif.Model
 ime photo.jpg --no-custom --truncate 120
 ```
 
+### MCP server
+
+`ime` can serve its tools over the [Model Context Protocol](https://modelcontextprotocol.io/) on stdio, for MCP clients such as Claude Code or Cursor:
+
+```bash
+ime --mcp
+```
+
+The server exposes `ime_read_metadata`, `ime_info`, `ime_set_metadata`, and `ime_wipe_metadata` tools with JSON Schema inputs, wrapping the same read/write pipeline as the CLI. A typical client configuration is:
+
+```json
+{
+  "mcpServers": {
+    "ime": { "command": "ime", "args": ["--mcp"] }
+  }
+}
+```
+
 ### Piping
 
 `<file>` may be `-` to read the image from stdin, and `--output -` writes the resulting image to stdout. With stdin input and no `--output`, the result goes to stdout by default.
@@ -178,6 +199,20 @@ ime photo.jpg --no-custom --truncate 120
 ```bash
 curl -s https://example.com/photo.jpg | ime - --set @tags.json > tagged.jpg
 ```
+
+### ComfyUI workflows
+
+`ime` can extract and embed the workflow document ComfyUI stores inside PNG files (`PngText.workflow`; on JPEG/WebP it lives under `custom.UserComment.workflow`):
+
+```bash
+# Extract the embedded workflow as JSON (- writes to stdout)
+ime photo.png --extract-comfyui-workflow workflow.json
+
+# Embed a workflow exported from ComfyUI (- reads stdin)
+ime photo.png --embed-comfyui-workflow workflow.json
+```
+
+Embedding replaces any previously embedded workflow document as a whole.
 
 ### Batch processing
 
@@ -218,7 +253,7 @@ ime photo.jpg -t     # open with a file pre-selected
 
 ### Supported formats
 
-Only **PNG**, **JPEG**, and **WebP** are supported. Formats are detected by magic bytes, never by file extension — a PNG renamed to `.dat` still works, while any other file kind (including HEIC, AVIF, TIFF, RAW, and all video formats) is rejected and never written.
+Only **PNG**, **JPEG**, **WebP**, and **TIFF** are supported. Formats are detected by magic bytes, never by file extension — a PNG renamed to `.dat` still works, while any other file kind (including HEIC, AVIF, RAW, and all video formats) is rejected and never written. TIFF is read-only: its metadata can be read, but `--set` and `--wipe` refuse TIFF files.
 
 ### Exit codes
 
