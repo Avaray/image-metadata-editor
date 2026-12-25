@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.3] - 2026-12-19
+
+### Fixed
+- **Python module minimum version**: wheels were built as `abi3-py311` with `requires-python >= 3.11`, so the package did not install on Python 3.10 (which ComfyUI still supports). Wheels are now `abi3-py310` with `requires-python >= 3.10`; the same wheel still installs on Python 3.11+.
+
 ## [2.3.2] - 2026-12-19
 
 ### Fixed
